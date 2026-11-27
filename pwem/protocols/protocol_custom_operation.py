@@ -329,6 +329,14 @@ class ProtCustomOperation(EMProtocol):
         if os.path.exists(resultPath):
             with open(resultPath) as handle:
                 summary.append(handle.read(SUMMARY_CHARS))
+        # A selection that kept nothing makes no subset: said here, not only in the log
+        for number in range(1, len(self._pointers()) + 1):
+            keepPath = self._getExtraPath(OUTPUT_FOLDER, KEEP_FILE % number)
+            if os.path.exists(keepPath) and not self.hasAttribute(SUBSET_OUTPUT % number):
+                kept = len(self._readIds(keepPath))
+                summary.append('%s keeps %s: no subset of input %d was made' % (
+                    KEEP_FILE % number, 'no item' if not kept else '%d ids that input %d does not have'
+                    % (kept, number), number))
         # Each plot as a link to its file (the web shows it as an image)
         summary.extend('[[%s][%s]]' % (self._getExtraPath(OUTPUT_FOLDER, name), name) for name in self._plots())
         return summary

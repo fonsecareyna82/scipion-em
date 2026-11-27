@@ -205,6 +205,14 @@ class TestCustomOperation(BaseTest):
             handle.write('16\\n17\\n18\\n, 20\n21')
         self.assertEqual(emprot.ProtCustomOperation._readIds(path), {16, 17, 18, 20, 21})
 
+    def testKeepingNothingIsSaidInTheSummary(self):
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Keep none',
+                                    script="open('output/keep_1.txt', 'w').write('')\n")
+        protocol.inputs.append(self._pointerTo(self.volumes))
+        self.launchProtocol(protocol)
+        self.assertFalse(protocol.hasAttribute('outputSubset1'))
+        self.assertIn('keep_1.txt keeps no item: no subset of input 1 was made', protocol.summary())
+
     def testKeepingItemsOfSomethingThatIsNotASetFails(self):
         protocol = self._operation("open('output/keep_1.txt', 'w').write('1')\n")
         with self.assertRaises(Exception):
