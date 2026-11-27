@@ -49,6 +49,8 @@ OUTPUT_FOLDER = 'output'
 OUTPUT_VOLUME = 'volume.mrc'
 OUTPUT_TEXT = 'result.txt'
 SUMMARY_CHARS = 3000
+PLOT_EXTENSIONS = ('.png', '.jpg', '.jpeg')
+MAX_PLOTS = 12
 
 # Runs the script with the variable inputs already read from inputs.json
 RUNNER = """import json
@@ -72,7 +74,8 @@ It writes its results in output/:
   volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input that has one)
   other *.mrc   become its output set of volumes, in the order of their names (several maps)
   result.txt    is shown in the protocol's summary
-numpy, scipy and mrcfile can be imported. Where the server can, the script has no network and can write only in
+  *.png, *.jpg  plots, shown in the summary in the order of their names
+numpy, scipy, mrcfile and matplotlib (it draws to files only) can be imported. Where the server can, the script has no network and can write only in
 its own folder."""
 
 
@@ -109,7 +112,8 @@ class ProtCustomOperation(EMProtocol):
         env = Environ(self._getEnviron() or os.environ)
         scratch = os.path.join(folder, '.tmp')
         os.makedirs(scratch, exist_ok=True)
-        env.update({'MPLCONFIGDIR': os.path.join(folder, '.cache'), 'HOME': folder, 'TMPDIR': scratch})
+        env.update({'MPLCONFIGDIR': os.path.join(folder, '.cache'), 'MPLBACKEND': 'Agg', 'HOME': folder,
+                    'TMPDIR': scratch})
         program, arguments = self._command(folder, env)
         self.runJob(program, arguments, cwd=folder, env=env, numberOfMpi=1, numberOfThreads=1)
 
@@ -252,7 +256,15 @@ class ProtCustomOperation(EMProtocol):
         if os.path.exists(resultPath):
             with open(resultPath) as handle:
                 summary.append(handle.read(SUMMARY_CHARS))
+        # Each plot as a link to its file (the web shows it as an image)
+        summary.extend('[[%s][%s]]' % (self._getExtraPath(OUTPUT_FOLDER, name), name) for name in self._plots())
         return summary
+
+    def _plots(self):
+        folder = self._getExtraPath(OUTPUT_FOLDER)
+        if not os.path.isdir(folder):
+            return []
+        return sorted(name for name in os.listdir(folder) if name.lower().endswith(PLOT_EXTENSIONS))[:MAX_PLOTS]
 
     def _methods(self):
         if not self.operation.get():

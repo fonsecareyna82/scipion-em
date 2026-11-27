@@ -44,6 +44,15 @@ with open('output/result.txt', 'w') as handle:
     handle.write('%s mean %.1f at %.2f A/px' % (volume['type'], float(data.mean()), volume['samplingRate']))
 """
 
+# A plot drawn with matplotlib, shown in the summary
+PLOT_SCRIPT = """import matplotlib.pyplot as plt
+
+plt.plot([1, 2, 3], [1, 4, 9])
+plt.savefig('output/b_curve.png')
+plt.savefig('output/a_curve.png')
+open('output/result.txt', 'w').write('two plots')
+"""
+
 # A set comes as a CSV, one row per item; several maps written become a set of volumes
 SET_SCRIPT = """import csv
 import mrcfile
@@ -133,6 +142,16 @@ class TestCustomOperation(BaseTest):
         self.assertEqual(corner(Coordinate3D()), {'x_px': 60, 'y_px': 30, 'z_px': 25})
         self.assertEqual(corner(Lost()), {'x_px': None, 'y_px': None, 'z_px': None})
         self.assertEqual(corner(self.volume), {})
+
+    def testPlotsAreLinkedInTheSummary(self):
+        protocol = self._operation(PLOT_SCRIPT)
+        self.launchProtocol(protocol)
+        summary = protocol.summary()
+        links = [line for line in summary if line.startswith('[[')]
+        self.assertEqual(links, ['[[%s][a_curve.png]]' % protocol._getExtraPath('output', 'a_curve.png'),
+                                 '[[%s][b_curve.png]]' % protocol._getExtraPath('output', 'b_curve.png')])
+        self.assertTrue(os.path.exists(os.path.join(self.proj.getPath(), protocol._getExtraPath('output',
+                                                                                                'a_curve.png'))))
 
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')
