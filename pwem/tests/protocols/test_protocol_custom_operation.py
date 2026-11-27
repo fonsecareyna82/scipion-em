@@ -29,6 +29,7 @@ import numpy as np
 
 from pyworkflow.tests import BaseTest, setupTestProject
 
+import pwem.objects as emobj
 import pwem.protocols as emprot
 
 # inputs is given to the script, read from inputs.json
@@ -158,6 +159,50 @@ class TestCustomOperation(BaseTest):
         self.launchProtocol(protocol)
         self.assertIn('in the wrong place', '\n'.join(protocol.summary()))
         self.assertTrue(os.path.exists(protocol._getExtraPath('inputs.json')))
+
+    def testTheIdsKeptBecomeASubsetOfTheSameKind(self):
+        script = ("import csv\n"
+                  "rows = list(csv.DictReader(open(inputs[0]['file'])))\n"
+                  "open('output/keep_1.txt', 'w').write(rows[-1]['id'] + '\\n999\\n')\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Keep the last map', script=script)
+        protocol.inputs.append(self._pointerTo(self.volumes))
+        self.launchProtocol(protocol)
+        subset = protocol.outputSubset1
+        self.assertEqual(subset.getClassName(), 'SetOfVolumes')
+        self.assertEqual(subset.getSize(), 1)
+        self.assertAlmostEqual(subset.getSamplingRate(), 1.5)
+        self.assertEqual([item.getObjId() for item in subset], [max(self.volumes.getIdSet())])
+
+    def testClassesAreKeptWithTheirItems(self):
+        # Classes as the stored output of a protocol (one class per map)
+        owner = self.newProtocol(emprot.ProtCustomOperation)
+        self.proj.saveProtocol(owner)
+        os.makedirs(owner._getPath(), exist_ok=True)
+        classSet = emobj.SetOfClasses3D.create(owner._getPath())
+        classSet.setImages(self.volumes)
+        for classId, volume in enumerate(self.volumes, 1):
+            newClass = emobj.Class3D(objId=classId)
+            newClass.copyInfo(self.volumes)
+            classSet.append(newClass)
+            newClass.append(volume.clone())
+            classSet.update(newClass)
+        classSet.write()
+        owner._defineOutputs(outputClasses=classSet)
+        self.proj._storeProtocol(owner)
+        from pyworkflow.object import Pointer
+
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Keep class 2',
+                                    script="open('output/keep_1.txt', 'w').write('2')\n")
+        protocol.inputs.append(Pointer(owner, extended='outputClasses'))
+        self.launchProtocol(protocol)
+        kept = list(protocol.outputSubset1)
+        self.assertEqual([item.getObjId() for item in kept], [2])
+        self.assertEqual(kept[0].getSize(), 1)
+
+    def testKeepingItemsOfSomethingThatIsNotASetFails(self):
+        protocol = self._operation("open('output/keep_1.txt', 'w').write('1')\n")
+        with self.assertRaises(Exception):
+            self.launchProtocol(protocol)
 
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')

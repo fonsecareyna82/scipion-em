@@ -50,6 +50,8 @@ OUTPUT_VOLUME = 'volume.mrc'
 OUTPUT_TEXT = 'result.txt'
 SUMMARY_CHARS = 3000
 PLOT_EXTENSIONS = ('.png', '.jpg', '.jpeg')
+KEEP_FILE = 'keep_%d.txt'
+SUBSET_OUTPUT = 'outputSubset%d'
 MAX_PLOTS = 12
 
 # Runs the script with the variable inputs already read from inputs.json
@@ -75,6 +77,8 @@ It writes its results in output/:
   other *.mrc   become its output set of volumes, in the order of their names (several maps)
   result.txt    is shown in the protocol's summary
   *.png, *.jpg  plots, shown in the summary in the order of their names
+  keep_N.txt    the ids (one per line) of the items of input N (counted from 1, a set) to keep: they become the
+                output outputSubsetN, a set of the same kind with those items as they are
 numpy, scipy, mrcfile and matplotlib (it draws to files only) can be imported. Where the server can, the script has no network and can write only in
 its own folder."""
 
@@ -145,6 +149,42 @@ class ProtCustomOperation(EMProtocol):
             for name in others:
                 volumes.append(self._volume(os.path.join(folder, name), rate))
             self._register(outputVolumes=volumes)
+        for number, pointer in enumerate(self._pointers(), 1):
+            keepPath = os.path.join(folder, KEEP_FILE % number)
+            if os.path.exists(keepPath):
+                self._keep(number, pointer, keepPath)
+
+    def _keep(self, number, pointer, keepPath):
+        """The subset of input number with the items whose ids the script listed."""
+        source = pointer.get()
+        if not isinstance(source, emobj.EMSet):
+            raise ValueError('%s lists items to keep, but input %d (%s) is not a set'
+                             % (KEEP_FILE % number, number, source.getClassName()))
+        ids = self._readIds(keepPath)
+        if not ids:
+            self.warning('%s keeps no item: no subset is made' % (KEEP_FILE % number))
+            return
+        if isinstance(source, emobj.SetOfClasses):
+            # Each class kept with its own items
+            subset = source.createCopy(self._getPath(), suffix='subset%d' % number, copyInfo=True)
+            subset.appendFromClasses(source, filterClassFunc=lambda item: item.getObjId() in ids)
+        else:
+            subset = source.createCopy(self._getPath(), suffix='subset%d' % number, copyInfo=True,
+                                       copyItems=True, itemSelectedCallback=lambda item: item.getObjId() in ids)
+        missing = len(ids) - subset.getSize()
+        if missing:
+            self.warning('%d ids of %s are not items of input %d' % (missing, KEEP_FILE % number, number))
+        self._defineOutputs(**{SUBSET_OUTPUT % number: subset})
+        self._defineSourceRelation(pointer, subset)
+
+    @staticmethod
+    def _readIds(path):
+        with open(path) as handle:
+            words = handle.read().replace(',', ' ').split()
+        try:
+            return {int(float(word)) for word in words}
+        except ValueError as error:
+            raise ValueError('%s must list item ids, one per line: %s' % (os.path.basename(path), error))
 
     @staticmethod
     def _volume(path, rate):
