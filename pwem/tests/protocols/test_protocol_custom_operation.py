@@ -35,12 +35,22 @@ import pwem.protocols as emprot
 SCRIPT = """import mrcfile
 import numpy as np
 
-with mrcfile.open(inputs['volume']['file']) as handle:
+volume = inputs[0]
+with mrcfile.open(volume['file']) as handle:
     data = handle.data.copy()
 with mrcfile.new('output/volume.mrc') as handle:
     handle.set_data(-data)
 with open('output/result.txt', 'w') as handle:
-    handle.write('mean %.1f at %.2f A/px' % (float(data.mean()), inputs['volume']['samplingRate']))
+    handle.write('%s mean %.1f at %.2f A/px' % (volume['type'], float(data.mean()), volume['samplingRate']))
+"""
+
+# A set comes as a CSV, one row per item
+SET_SCRIPT = """import csv
+
+maps = inputs[0]
+rows = list(csv.DictReader(open(maps['file'])))
+open('output/result.txt', 'w').write('%s %d %d %s' % (maps['type'], maps['count'], len(rows),
+                                                      all(row['_filename'].startswith('/') for row in rows)))
 """
 
 ESCAPE = """open('%s', 'w').write('out')
@@ -54,18 +64,31 @@ class TestCustomOperation(BaseTest):
         setupTestProject(cls)
         import mrcfile
 
-        cls.volumeFile = os.path.abspath('small_volume.mrc')
-        with mrcfile.new(cls.volumeFile, overwrite=True) as handle:
-            handle.set_data(np.full((8, 8, 8), 2.0, dtype=np.float32))
-        protImport = cls.newProtocol(emprot.ProtImportVolumes, filesPath=cls.volumeFile, samplingRate=1.5)
+        folder = os.path.abspath('maps')
+        os.makedirs(folder, exist_ok=True)
+        for name in ('small_volume.mrc', 'other_volume.mrc'):
+            with mrcfile.new(os.path.join(folder, name), overwrite=True) as handle:
+                handle.set_data(np.full((8, 8, 8), 2.0, dtype=np.float32))
+        protImport = cls.newProtocol(emprot.ProtImportVolumes, filesPath=os.path.join(folder, 'small_volume.mrc'),
+                                     samplingRate=1.5)
         cls.launchProtocol(protImport)
         cls.volume = protImport.outputVolume
+        protImportSet = cls.newProtocol(emprot.ProtImportVolumes, filesPath=folder, filesPattern='*.mrc',
+                                        samplingRate=1.5)
+        cls.launchProtocol(protImportSet)
+        cls.volumes = protImportSet.outputVolumes
 
     def _operation(self, script, **kwargs):
         protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Negate the map', script=script,
                                     **kwargs)
-        protocol.inputVolume.set(self.volume)
+        protocol.inputs.append(self._pointerTo(self.volume))
         return protocol
+
+    @staticmethod
+    def _pointerTo(item):
+        from pyworkflow.object import Pointer
+
+        return Pointer(item)
 
     def testScriptMakesAVolumeAndASummary(self):
         protocol = self._operation(SCRIPT)
@@ -76,8 +99,15 @@ class TestCustomOperation(BaseTest):
 
         with mrcfile.open(output.getFileName()) as handle:
             self.assertEqual(float(handle.data.mean()), -2.0)
-        self.assertIn('mean 2.0 at 1.50 A/px', '\n'.join(protocol.summary()))
+        self.assertIn('Volume mean 2.0 at 1.50 A/px', '\n'.join(protocol.summary()))
         self.assertTrue(os.path.exists(protocol._getExtraPath('operation.py')))
+
+    def testASetComesAsACsv(self):
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Count the maps', script=SET_SCRIPT)
+        protocol.inputs.append(self._pointerTo(self.volumes))
+        self.launchProtocol(protocol)
+        self.assertIn('SetOfVolumes 2 2 True', '\n'.join(protocol.summary()))
+        self.assertFalse(protocol.hasAttribute('outputVolume'))
 
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')

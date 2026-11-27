@@ -24,8 +24,8 @@
 # *  e-mail address 'scipion@cnb.csic.es'
 # *
 # **************************************************************************
-"""A short Python script run on a volume, a mask and/or a set of particles, for an operation no other protocol
-does. The script is kept as a parameter of the protocol and written to its folder when it runs."""
+"""A short Python script run on any outputs of the project (volumes, micrographs, CTFs, particles, classes…), for an
+operation no other protocol does. The script is kept as a parameter of the protocol and written to its folder when it runs."""
 import csv
 import json
 import os
@@ -44,7 +44,7 @@ from pwem.protocols import EMProtocol
 SCRIPT_FILE = 'operation.py'
 RUNNER_FILE = 'run_operation.py'
 INPUTS_FILE = 'inputs.json'
-PARTICLES_FILE = 'particles.csv'
+SET_FILE = 'input_%d.csv'
 OUTPUT_FOLDER = 'output'
 OUTPUT_VOLUME = 'volume.mrc'
 OUTPUT_TEXT = 'result.txt'
@@ -59,31 +59,30 @@ with open('inputs.json') as handle:
 runpy.run_path('operation.py', init_globals={'inputs': inputs}, run_name='__main__')
 """
 
-CONTRACT = """The script runs in a folder of its own with:
-  inputs        a variable with what inputs.json has (it can also be read from that file)
-  inputs.json   the inputs given: "volume" and "mask" ({"file", "index", "samplingRate"}) and
-                "particles" ({"file": "particles.csv" with columns id, index, file; "count", "samplingRate"})
+CONTRACT = """The script runs in a folder of its own, with the variable inputs (also in inputs.json there): a list,
+in the order given, one entry per input with "protocolId", "output" and "type" (its class, e.g. Volume,
+SetOfCTFs), and:
+  for a set     "count", "samplingRate" (if it has one) and "file": a CSV, one row per item, with the column id
+                and the item's values by their names (e.g. _defocusU, _ctfModel._defocusU, _index, _filename;
+                files are whole paths); "columns" lists them
+  otherwise     its values by their names, "file" and "index" (if it has a file) and "samplingRate" (if any)
 It writes its results in output/:
-  volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input given)
+  volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input that has one)
   result.txt    is shown in the protocol's summary
 numpy, scipy and mrcfile can be imported. Where the server can, the script has no network and can write only in
 its own folder."""
 
 
 class ProtCustomOperation(EMProtocol):
-    """Runs a short Python script on the inputs given, for an operation no other protocol does (e.g. a filter or a
-    measurement of a map). The script is kept with the protocol, so the operation can be run again and checked."""
+    """Runs a short Python script on the inputs given (any outputs of the project), for an operation no other
+    protocol does (e.g. a filter or a measurement of a map). The script is kept with the protocol, so the operation can be run again and checked."""
     _label = 'custom operation'
     _lastUpdateVersion = VERSION_3_0
 
     def _defineParams(self, form):
         form.addSection(label='Input')
-        form.addParam('inputVolume', params.PointerParam, pointerClass='Volume', allowsNull=True,
-                      label='Volume', help='A volume the script reads (inputs.json, "volume")')
-        form.addParam('inputMask', params.PointerParam, pointerClass='VolumeMask', allowsNull=True,
-                      label='Mask', help='A mask the script reads (inputs.json, "mask")')
-        form.addParam('inputParticles', params.PointerParam, pointerClass='SetOfParticles', allowsNull=True,
-                      label='Particles', help='Particles the script reads (inputs.json, "particles")')
+        form.addParam('inputs', params.MultiPointerParam, pointerClass='EMObject', minNumObjects=1,
+                      label='Inputs', help='What the script reads, in this order (the variable inputs)')
         form.addSection(label='Operation')
         form.addParam('operation', params.TextParam, default='', label='What it does',
                       help='The operation in plain words, shown in the summary')
@@ -103,7 +102,7 @@ class ProtCustomOperation(EMProtocol):
         with open(os.path.join(folder, RUNNER_FILE), 'w') as handle:
             handle.write(RUNNER)
         with open(os.path.join(folder, INPUTS_FILE), 'w') as handle:
-            json.dump(self._inputsDescription(folder), handle, indent=2)
+            json.dump(self._inputsDescription(folder), handle, indent=2, default=str)
         env = Environ(self._getEnviron() or os.environ)
         scratch = os.path.join(folder, '.tmp')
         os.makedirs(scratch, exist_ok=True)
@@ -119,38 +118,64 @@ class ProtCustomOperation(EMProtocol):
         volume.setFileName(volumePath)
         volume.setSamplingRate(self._samplingRate())
         self._defineOutputs(outputVolume=volume)
-        for pointer in (self.inputVolume, self.inputMask, self.inputParticles):
-            if pointer.hasValue():
-                self._defineSourceRelation(pointer, volume)
+        for pointer in self._pointers():
+            self._defineSourceRelation(pointer, volume)
 
     # --------------------------- UTILS functions ----------------------------
-    def _given(self):
-        return [(name, pointer.get()) for name, pointer in (('volume', self.inputVolume), ('mask', self.inputMask),
-                                                            ('particles', self.inputParticles))
-                if pointer.hasValue() and pointer.get() is not None]
+    def _pointers(self):
+        return [pointer for pointer in self.inputs if pointer.hasValue() and pointer.get() is not None]
 
     def _samplingRate(self):
-        for _, item in self._given():
-            return item.getSamplingRate()
+        for pointer in self._pointers():
+            rate = getattr(pointer.get(), 'getSamplingRate', lambda: None)()
+            if rate:
+                return rate
         return 1.0
 
+    @staticmethod
+    def _values(item):
+        """The item's values by their names, with its files as whole paths."""
+        values = {}
+        for key, value in item.getObjDict().items():
+            if key.endswith('_filename') and value:
+                value = os.path.abspath(str(value).split(':')[0])
+            values[key] = value
+        return values
+
+    def _describe(self, number, pointer, folder):
+        item = pointer.get()
+        producer = pointer.getObjValue()
+        entry = {'protocolId': producer.getObjId() if producer is not None else None,
+                 'output': pointer.getExtended() or '', 'type': item.getClassName()}
+        rate = getattr(item, 'getSamplingRate', lambda: None)()
+        if rate:
+            entry['samplingRate'] = rate
+        if isinstance(item, emobj.EMSet):
+            path = os.path.join(folder, SET_FILE % number)
+            columns = None
+            with open(path, 'w', newline='') as handle:
+                writer = csv.writer(handle)
+                for row in item.iterItems():
+                    values = self._values(row)
+                    if hasattr(row, 'getSize') and callable(row.getSize):
+                        values['size'] = row.getSize()
+                    if columns is None:
+                        columns = ['id'] + list(values)
+                        writer.writerow(columns)
+                    writer.writerow([row.getObjId()] + [values.get(key) for key in columns[1:]])
+            entry.update({'file': path, 'count': item.getSize(), 'columns': columns or ['id']})
+            return entry
+        entry.update(self._values(item))
+        if hasattr(item, 'getLocation'):
+            index, fileName = item.getLocation()
+            if fileName:
+                entry.update({'file': os.path.abspath(fileName.split(':')[0]), 'index': index})
+        elif hasattr(item, 'getFileName') and item.getFileName():
+            entry['file'] = os.path.abspath(item.getFileName())
+        return entry
+
     def _inputsDescription(self, folder):
-        inputs = {}
-        for name, item in self._given():
-            if name == 'particles':
-                path = os.path.join(folder, PARTICLES_FILE)
-                with open(path, 'w', newline='') as handle:
-                    writer = csv.writer(handle)
-                    writer.writerow(['id', 'index', 'file'])
-                    for particle in item.iterItems():
-                        index, fileName = particle.getLocation()
-                        writer.writerow([particle.getObjId(), index, os.path.abspath(fileName)])
-                inputs[name] = {'file': path, 'count': item.getSize(), 'samplingRate': item.getSamplingRate()}
-            else:
-                index, fileName = item.getLocation()
-                inputs[name] = {'file': os.path.abspath(fileName.split(':')[0]), 'index': index,
-                                'samplingRate': item.getSamplingRate()}
-        return inputs
+        return [self._describe(number, pointer, folder) for number, pointer in enumerate(self._pointers(), 1)]
 
     def _command(self, folder, env):
         """Python on the script; inside a sandbox (read-only system, no network, only its folder writable) when
@@ -173,8 +198,8 @@ class ProtCustomOperation(EMProtocol):
     # --------------------------- INFO functions -----------------------------
     def _validate(self):
         errors = []
-        if not self._given():
-            errors.append('Give at least one input: a volume, a mask or particles.')
+        if not self._pointers():
+            errors.append('Give at least one input.')
         code = self.script.get() or ''
         if not code.strip():
             errors.append('The script is empty.')
