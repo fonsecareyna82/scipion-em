@@ -44,11 +44,15 @@ with open('output/result.txt', 'w') as handle:
     handle.write('%s mean %.1f at %.2f A/px' % (volume['type'], float(data.mean()), volume['samplingRate']))
 """
 
-# A set comes as a CSV, one row per item
+# A set comes as a CSV, one row per item; several maps written become a set of volumes
 SET_SCRIPT = """import csv
+import mrcfile
 
 maps = inputs[0]
 rows = list(csv.DictReader(open(maps['file'])))
+for number, row in enumerate(rows, 1):
+    with mrcfile.open(row['_filename']) as source, mrcfile.new('output/inverted_%d.mrc' % number) as target:
+        target.set_data(-source.data)
 open('output/result.txt', 'w').write('%s %d %d %s' % (maps['type'], maps['count'], len(rows),
                                                       all(row['_filename'].startswith('/') for row in rows)))
 """
@@ -108,6 +112,8 @@ class TestCustomOperation(BaseTest):
         self.launchProtocol(protocol)
         self.assertIn('SetOfVolumes 2 2 True', '\n'.join(protocol.summary()))
         self.assertFalse(protocol.hasAttribute('outputVolume'))
+        self.assertEqual(protocol.outputVolumes.getSize(), 2)
+        self.assertAlmostEqual(protocol.outputVolumes.getSamplingRate(), 1.5)
 
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')

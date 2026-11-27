@@ -68,6 +68,7 @@ SetOfCTFs), and:
   otherwise     its values by their names, "file" and "index" (if it has a file) and "samplingRate" (if any)
 It writes its results in output/:
   volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input that has one)
+  other *.mrc   become its output set of volumes, in the order of their names (several maps)
   result.txt    is shown in the protocol's summary
 numpy, scipy and mrcfile can be imported. Where the server can, the script has no network and can write only in
 its own folder."""
@@ -111,15 +112,31 @@ class ProtCustomOperation(EMProtocol):
         self.runJob(program, arguments, cwd=folder, env=env, numberOfMpi=1, numberOfThreads=1)
 
     def createOutputStep(self):
-        volumePath = self._getExtraPath(OUTPUT_FOLDER, OUTPUT_VOLUME)
-        if not os.path.exists(volumePath):
-            return
+        rate = self._samplingRate()
+        folder = self._getExtraPath(OUTPUT_FOLDER)
+        volumePath = os.path.join(folder, OUTPUT_VOLUME)
+        if os.path.exists(volumePath):
+            self._register(outputVolume=self._volume(volumePath, rate))
+        others = sorted(name for name in os.listdir(folder) if name.endswith('.mrc') and name != OUTPUT_VOLUME)
+        if others:
+            volumes = self._createSetOfVolumes()
+            volumes.setSamplingRate(rate)
+            for name in others:
+                volumes.append(self._volume(os.path.join(folder, name), rate))
+            self._register(outputVolumes=volumes)
+
+    @staticmethod
+    def _volume(path, rate):
         volume = emobj.Volume()
-        volume.setFileName(volumePath)
-        volume.setSamplingRate(self._samplingRate())
-        self._defineOutputs(outputVolume=volume)
-        for pointer in self._pointers():
-            self._defineSourceRelation(pointer, volume)
+        volume.setFileName(path)
+        volume.setSamplingRate(rate)
+        return volume
+
+    def _register(self, **outputs):
+        self._defineOutputs(**outputs)
+        for output in outputs.values():
+            for pointer in self._pointers():
+                self._defineSourceRelation(pointer, output)
 
     # --------------------------- UTILS functions ----------------------------
     def _pointers(self):
