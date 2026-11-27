@@ -116,7 +116,8 @@ It writes its results in output/:
   *.png, *.jpg  plots, shown in the summary in the order of their names
   keep_N.txt    the ids (one per line) of the items of input N (counted from 1, a set) to keep: they become the
                 output outputSubsetN, a set of the same kind with those items as they are
-numpy, scipy, mrcfile and matplotlib (it draws to files only) can be imported. Where the server can, the script has no network and can write only in
+Besides Python's own modules it can use the libraries installed with Scipion (numpy, scipy, mrcfile,
+matplotlib drawing to files only, and where installed scikit-image, scikit-learn, tifffile, emtable). Where the server can, the script has no network and can write only in
 its own folder."""
 
 
