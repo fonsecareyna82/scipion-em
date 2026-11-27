@@ -55,19 +55,39 @@ KEEP_FILE = 'keep_%d.txt'
 SUBSET_OUTPUT = 'outputSubset%d'
 MAX_PLOTS = 12
 
-# Runs the script with the variable inputs already read from inputs.json
-RUNNER = """import json
+# Runs the script with the variable inputs already read from inputs.json, and rows(N) to read a set's items
+RUNNER = """import csv
+import json
 import runpy
 
 with open('inputs.json') as handle:
     inputs = json.load(handle)
-runpy.run_path('operation.py', init_globals={'inputs': inputs}, run_name='__main__')
+
+
+def _value(text):
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except (TypeError, ValueError):
+            pass
+    return None if text == '' else text
+
+
+def rows(number=0):
+    \"\"\"The items of inputs[number] (a set), one dict each by column name, numbers as numbers.\"\"\"
+    with open(inputs[number]['file'], newline='') as handle:
+        for row in csv.DictReader(handle):
+            yield {key: _value(value) for key, value in row.items()}
+
+
+runpy.run_path('operation.py', init_globals={'inputs': inputs, 'rows': rows}, run_name='__main__')
 """
 
 CONTRACT = """The script runs in a folder of its own, with the variable inputs (also in inputs.json there): a list,
 in the order given, one entry per input with "protocolId", "output" and "type" (its class, e.g. Volume,
 SetOfCTFs), and:
-  for a set     "count", "samplingRate" (if it has one) and "file": a CSV, one row per item, with the column id
+  for a set     rows(N) gives its items, one dict each by column name (numbers as numbers): read them so, never
+                by position. "count", "samplingRate" (if it has one) and "file": a CSV, one row per item, with the column id
                 and the item's values by their names (e.g. _defocusU, _ctfModel._defocusU, _index, _filename;
                 files are whole paths); "columns" lists them. 3D coordinates keep _x, _y, _z (from the
                 tomogram's centre) and add x_px, y_px, z_px: pixels from the tomogram's corner, as viewers and

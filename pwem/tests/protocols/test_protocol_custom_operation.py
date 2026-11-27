@@ -54,12 +54,12 @@ plt.savefig('output/a_curve.png')
 open('output/result.txt', 'w').write('two plots')
 """
 
-# A set comes as a CSV, one row per item; several maps written become a set of volumes
-SET_SCRIPT = """import csv
-import mrcfile
+# A set comes as a CSV, one row per item, read with rows(N); several maps written become a set of volumes
+SET_SCRIPT = """import mrcfile
 
 maps = inputs[0]
-rows = list(csv.DictReader(open(maps['file'])))
+rows = list(rows(0))
+assert isinstance(rows[0]['id'], int) and isinstance(rows[0]['_samplingRate'], float)
 for number, row in enumerate(rows, 1):
     with mrcfile.open(row['_filename']) as source, mrcfile.new('output/inverted_%d.mrc' % number) as target:
         target.set_data(-source.data)
