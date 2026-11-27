@@ -115,6 +115,25 @@ class TestCustomOperation(BaseTest):
         self.assertEqual(protocol.outputVolumes.getSize(), 2)
         self.assertAlmostEqual(protocol.outputVolumes.getSamplingRate(), 1.5)
 
+    def testA3DCoordinateGetsItsPositionFromTheCorner(self):
+        class Coordinate3D:
+            def getVolumeOrigin(self):
+                return (-50, -50, -25)
+
+            def getPosition(self, originFunction):
+                # As the tomography plugin does: stored from the centre, moved to the corner
+                return tuple(stored - origin - corner for stored, origin, corner
+                             in zip((10, -20, 0), self.getVolumeOrigin(), originFunction(None)))
+
+        class Lost(Coordinate3D):
+            def getPosition(self, originFunction):
+                raise Exception('3D coordinate must be referred to a volume to get its origin.')
+
+        corner = emprot.ProtCustomOperation._cornerPosition
+        self.assertEqual(corner(Coordinate3D()), {'x_px': 60, 'y_px': 30, 'z_px': 25})
+        self.assertEqual(corner(Lost()), {'x_px': None, 'y_px': None, 'z_px': None})
+        self.assertEqual(corner(self.volume), {})
+
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')
         errors = protocol.validate()

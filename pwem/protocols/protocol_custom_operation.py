@@ -64,7 +64,9 @@ in the order given, one entry per input with "protocolId", "output" and "type" (
 SetOfCTFs), and:
   for a set     "count", "samplingRate" (if it has one) and "file": a CSV, one row per item, with the column id
                 and the item's values by their names (e.g. _defocusU, _ctfModel._defocusU, _index, _filename;
-                files are whole paths); "columns" lists them
+                files are whole paths); "columns" lists them. 3D coordinates keep _x, _y, _z (from the
+                tomogram's centre) and add x_px, y_px, z_px: pixels from the tomogram's corner, as viewers and
+                mrcfile count them
   otherwise     its values by their names, "file" and "index" (if it has a file) and "samplingRate" (if any)
 It writes its results in output/:
   volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input that has one)
@@ -159,6 +161,18 @@ class ProtCustomOperation(EMProtocol):
             values[key] = value
         return values
 
+    @staticmethod
+    def _cornerPosition(row):
+        """A 3D coordinate's position in pixels from its tomogram's corner (x_px, y_px, z_px); stored, it is
+        from the centre. Nothing for anything else, or when its tomogram is not known."""
+        if not hasattr(row, 'getVolumeOrigin'):
+            return {}
+        try:
+            x, y, z = row.getPosition(lambda dims: (0, 0, 0))
+        except Exception:
+            return {'x_px': None, 'y_px': None, 'z_px': None}
+        return {'x_px': x, 'y_px': y, 'z_px': z}
+
     def _describe(self, number, pointer, folder):
         item = pointer.get()
         producer = pointer.getObjValue()
@@ -170,10 +184,13 @@ class ProtCustomOperation(EMProtocol):
         if isinstance(item, emobj.EMSet):
             path = os.path.join(folder, SET_FILE % number)
             columns = None
+            # 3D coordinates get their tomogram back this way
+            rows = item.iterCoordinates() if hasattr(item, 'iterCoordinates') else item.iterItems()
             with open(path, 'w', newline='') as handle:
                 writer = csv.writer(handle)
-                for row in item.iterItems():
+                for row in rows:
                     values = self._values(row)
+                    values.update(self._cornerPosition(row))
                     if hasattr(row, 'getSize') and callable(row.getSize):
                         values['size'] = row.getSize()
                     if columns is None:
