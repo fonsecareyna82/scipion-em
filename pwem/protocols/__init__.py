@@ -58,6 +58,7 @@ from .protocol_export import *
 from .protocol_tests import *
 
 from .protocol_origin_sampling_volume import ProtOrigSampling
+from .protocol_custom_operation import ProtCustomOperation
 from .protocol_projection_edit import ProtProjectionEditor
 from .protocol_set_editor import ProtSetEditor
 from .protocol_set_filter import ProtSetFilter
