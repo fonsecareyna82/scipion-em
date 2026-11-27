@@ -58,7 +58,9 @@ open('output/result.txt', 'w').write('two plots')
 SET_SCRIPT = """import mrcfile
 
 maps = inputs[0]
-rows = list(rows(0))
+items = rows(0)
+assert len(items) == 2 and len([row for row in items]) == 2 and items[-1]['id'] == 2
+rows = list(items)
 assert isinstance(rows[0]['id'], int) and isinstance(rows[0]['_samplingRate'], float)
 for number, row in enumerate(rows, 1):
     with mrcfile.open(row['_filename']) as source, mrcfile.new('output/inverted_%d.mrc' % number) as target:

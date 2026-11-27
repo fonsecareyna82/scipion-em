@@ -73,11 +73,27 @@ def _value(text):
     return None if text == '' else text
 
 
+class _Rows:
+    \"\"\"The items of a set like a list (len, loops as often as wanted, [i]), read from its file each time.\"\"\"
+
+    def __init__(self, path, count):
+        self._path, self._count = path, count
+
+    def __iter__(self):
+        with open(self._path, newline='') as handle:
+            for row in csv.DictReader(handle):
+                yield {key: _value(value) for key, value in row.items()}
+
+    def __len__(self):
+        return self._count
+
+    def __getitem__(self, index):
+        return list(self)[index]
+
+
 def rows(number=0):
     \"\"\"The items of inputs[number] (a set), one dict each by column name, numbers as numbers.\"\"\"
-    with open(inputs[number]['file'], newline='') as handle:
-        for row in csv.DictReader(handle):
-            yield {key: _value(value) for key, value in row.items()}
+    return _Rows(inputs[number]['file'], inputs[number]['count'])
 
 
 runpy.run_path('operation.py', init_globals={'inputs': inputs, 'rows': rows}, run_name='__main__')
