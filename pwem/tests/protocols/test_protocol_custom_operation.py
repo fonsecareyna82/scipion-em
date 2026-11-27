@@ -153,6 +153,12 @@ class TestCustomOperation(BaseTest):
         self.assertTrue(os.path.exists(os.path.join(self.proj.getPath(), protocol._getExtraPath('output',
                                                                                                 'a_curve.png'))))
 
+    def testResultsWrittenNextToTheScriptAreMovedToTheOutput(self):
+        protocol = self._operation("open('result.txt', 'w').write('in the wrong place')\n")
+        self.launchProtocol(protocol)
+        self.assertIn('in the wrong place', '\n'.join(protocol.summary()))
+        self.assertTrue(os.path.exists(protocol._getExtraPath('inputs.json')))
+
     def testValidateNeedsAnInputAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')
         errors = protocol.validate()

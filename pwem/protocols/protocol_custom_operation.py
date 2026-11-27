@@ -115,7 +115,22 @@ class ProtCustomOperation(EMProtocol):
         env.update({'MPLCONFIGDIR': os.path.join(folder, '.cache'), 'MPLBACKEND': 'Agg', 'HOME': folder,
                     'TMPDIR': scratch})
         program, arguments = self._command(folder, env)
-        self.runJob(program, arguments, cwd=folder, env=env, numberOfMpi=1, numberOfThreads=1)
+        try:
+            self.runJob(program, arguments, cwd=folder, env=env, numberOfMpi=1, numberOfThreads=1)
+        finally:
+            self._gatherResults(folder)
+
+    @staticmethod
+    def _gatherResults(folder):
+        """Results the script wrote next to its own files instead of in output/ are moved there."""
+        own = {SCRIPT_FILE, RUNNER_FILE, INPUTS_FILE, OUTPUT_FOLDER, '.cache', '.tmp'}
+        output = os.path.join(folder, OUTPUT_FOLDER)
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if name in own or (name.startswith('input_') and name.endswith('.csv')) or not os.path.isfile(path):
+                continue
+            if not os.path.exists(os.path.join(output, name)):
+                shutil.move(path, os.path.join(output, name))
 
     def createOutputStep(self):
         rate = self._samplingRate()
@@ -227,9 +242,9 @@ class ProtCustomOperation(EMProtocol):
                    '--unshare-all', '--die-with-parent', '--chdir', folder]
         probe = subprocess.run([sandbox] + options + ['/bin/true'], env=env, capture_output=True, text=True)
         if probe.returncode != 0:
-            self.warning('The sandbox cannot start on this machine (%s): the script runs without it. An '
-                         'administrator can allow it (on Ubuntu, an AppArmor rule letting bwrap use user '
-                         'namespaces).' % (probe.stderr.strip() or 'exit %s' % probe.returncode))
+            self.warning('The sandbox cannot start on this machine (the system does not let bwrap use user '
+                         'namespaces): the script runs without it. An administrator can allow it (on Ubuntu, an '
+                         'AppArmor rule for bwrap).')
             return python[0], ' '.join(python[1:])
         return sandbox, ' '.join(shlex.quote(item) for item in options + python)
 
