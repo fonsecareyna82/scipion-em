@@ -29,7 +29,9 @@ does. The script is kept as a parameter of the protocol and written to its folde
 import csv
 import json
 import os
+import shlex
 import shutil
+import subprocess
 import sys
 
 import pyworkflow.protocol.params as params
@@ -40,6 +42,7 @@ import pwem.objects as emobj
 from pwem.protocols import EMProtocol
 
 SCRIPT_FILE = 'operation.py'
+RUNNER_FILE = 'run_operation.py'
 INPUTS_FILE = 'inputs.json'
 PARTICLES_FILE = 'particles.csv'
 OUTPUT_FOLDER = 'output'
@@ -47,7 +50,17 @@ OUTPUT_VOLUME = 'volume.mrc'
 OUTPUT_TEXT = 'result.txt'
 SUMMARY_CHARS = 3000
 
+# Runs the script with the variable inputs already read from inputs.json
+RUNNER = """import json
+import runpy
+
+with open('inputs.json') as handle:
+    inputs = json.load(handle)
+runpy.run_path('operation.py', init_globals={'inputs': inputs}, run_name='__main__')
+"""
+
 CONTRACT = """The script runs in a folder of its own with:
+  inputs        a variable with what inputs.json has (it can also be read from that file)
   inputs.json   the inputs given: "volume" and "mask" ({"file", "index", "samplingRate"}) and
                 "particles" ({"file": "particles.csv" with columns id, index, file; "count", "samplingRate"})
 It writes its results in output/:
@@ -87,13 +100,15 @@ class ProtCustomOperation(EMProtocol):
         os.makedirs(output, exist_ok=True)
         with open(os.path.join(folder, SCRIPT_FILE), 'w') as handle:
             handle.write(self.script.get() or '')
+        with open(os.path.join(folder, RUNNER_FILE), 'w') as handle:
+            handle.write(RUNNER)
         with open(os.path.join(folder, INPUTS_FILE), 'w') as handle:
             json.dump(self._inputsDescription(folder), handle, indent=2)
-        program, arguments = self._command(folder)
         env = Environ(self._getEnviron() or os.environ)
         scratch = os.path.join(folder, '.tmp')
         os.makedirs(scratch, exist_ok=True)
         env.update({'MPLCONFIGDIR': os.path.join(folder, '.cache'), 'HOME': folder, 'TMPDIR': scratch})
+        program, arguments = self._command(folder, env)
         self.runJob(program, arguments, cwd=folder, env=env, numberOfMpi=1, numberOfThreads=1)
 
     def createOutputStep(self):
@@ -137,16 +152,23 @@ class ProtCustomOperation(EMProtocol):
                                 'samplingRate': item.getSamplingRate()}
         return inputs
 
-    @staticmethod
-    def _command(folder):
-        """Python on the script; inside a sandbox (read-only system, no network, only its folder writable)
-        when bubblewrap is there."""
-        python = '%s -I %s' % (sys.executable, SCRIPT_FILE)
+    def _command(self, folder, env):
+        """Python on the script; inside a sandbox (read-only system, no network, only its folder writable) when
+        bubblewrap is there and the system lets it start (some only let programs with their own rule do it)."""
+        python = [sys.executable, '-I', RUNNER_FILE]
         sandbox = shutil.which('bwrap')
         if not sandbox:
-            return python.split(' ', 1)[0], python.split(' ', 1)[1]
-        return sandbox, ('--ro-bind / / --bind "%s" "%s" --dev /dev --proc /proc --unshare-all '
-                         '--die-with-parent --chdir "%s" %s' % (folder, folder, folder, python))
+            self.warning('No sandbox on this machine (bubblewrap is not installed): the script runs without it.')
+            return python[0], ' '.join(python[1:])
+        options = ['--ro-bind', '/', '/', '--bind', folder, folder, '--dev', '/dev', '--proc', '/proc',
+                   '--unshare-all', '--die-with-parent', '--chdir', folder]
+        probe = subprocess.run([sandbox] + options + ['/bin/true'], env=env, capture_output=True, text=True)
+        if probe.returncode != 0:
+            self.warning('The sandbox cannot start on this machine (%s): the script runs without it. An '
+                         'administrator can allow it (on Ubuntu, an AppArmor rule letting bwrap use user '
+                         'namespaces).' % (probe.stderr.strip() or 'exit %s' % probe.returncode))
+            return python[0], ' '.join(python[1:])
+        return sandbox, ' '.join(shlex.quote(item) for item in options + python)
 
     # --------------------------- INFO functions -----------------------------
     def _validate(self):

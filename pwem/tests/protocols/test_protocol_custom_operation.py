@@ -31,11 +31,10 @@ from pyworkflow.tests import BaseTest, setupTestProject
 
 import pwem.protocols as emprot
 
-SCRIPT = """import json
-import mrcfile
+# inputs is given to the script, read from inputs.json
+SCRIPT = """import mrcfile
 import numpy as np
 
-inputs = json.load(open('inputs.json'))
 with mrcfile.open(inputs['volume']['file']) as handle:
     data = handle.data.copy()
 with mrcfile.new('output/volume.mrc') as handle:
@@ -88,9 +87,11 @@ class TestCustomOperation(BaseTest):
 
     def testTheSandboxKeepsTheScriptInItsFolder(self):
         import shutil
+        import subprocess
 
-        if not shutil.which('bwrap'):
-            self.skipTest('No bubblewrap on this machine')
+        if not shutil.which('bwrap') or subprocess.run(
+                ['bwrap', '--ro-bind', '/', '/', '--unshare-all', '/bin/true'], capture_output=True).returncode:
+            self.skipTest('No sandbox can start on this machine')
         outside = os.path.abspath('written_from_the_script.txt')
         protocol = self._operation(ESCAPE % outside)
         with self.assertRaises(Exception):
