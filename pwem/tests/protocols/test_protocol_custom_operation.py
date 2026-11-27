@@ -199,6 +199,12 @@ class TestCustomOperation(BaseTest):
         self.assertEqual([item.getObjId() for item in kept], [2])
         self.assertEqual(kept[0].getSize(), 1)
 
+    def testIdsAreReadWhateverSeparatesThem(self):
+        path = os.path.abspath('keep_ids.txt')
+        with open(path, 'w') as handle:
+            handle.write('16\\n17\\n18\\n, 20\n21')
+        self.assertEqual(emprot.ProtCustomOperation._readIds(path), {16, 17, 18, 20, 21})
+
     def testKeepingItemsOfSomethingThatIsNotASetFails(self):
         protocol = self._operation("open('output/keep_1.txt', 'w').write('1')\n")
         with self.assertRaises(Exception):

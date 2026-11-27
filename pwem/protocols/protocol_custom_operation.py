@@ -29,6 +29,7 @@ operation no other protocol does. The script is kept as a parameter of the proto
 import csv
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -179,12 +180,9 @@ class ProtCustomOperation(EMProtocol):
 
     @staticmethod
     def _readIds(path):
+        """The ids listed, whatever separates them (lines, commas, or a written "\\n")."""
         with open(path) as handle:
-            words = handle.read().replace(',', ' ').split()
-        try:
-            return {int(float(word)) for word in words}
-        except ValueError as error:
-            raise ValueError('%s must list item ids, one per line: %s' % (os.path.basename(path), error))
+            return {int(word) for word in re.findall(r'\d+', handle.read())}
 
     @staticmethod
     def _volume(path, rate):
