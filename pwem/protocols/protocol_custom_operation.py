@@ -37,6 +37,7 @@ import sys
 
 import pyworkflow.protocol.params as params
 from pyworkflow import VERSION_3_0
+from pyworkflow.protocol import Protocol
 from pyworkflow.utils import Environ
 
 import pwem.objects as emobj
@@ -48,6 +49,7 @@ INPUTS_FILE = 'inputs.json'
 SET_FILE = 'input_%d.csv'
 OUTPUT_FOLDER = 'output'
 OUTPUT_VOLUME = 'volume.mrc'
+OUTPUT_MASK = 'mask.mrc'
 OUTPUT_TEXT = 'result.txt'
 SUMMARY_CHARS = 3000
 PLOT_EXTENSIONS = ('.png', '.jpg', '.jpeg')
@@ -60,8 +62,22 @@ RUNNER = """import csv
 import json
 import runpy
 
+
+class _Entry(dict):
+    \"\"\"A dict whose keys are read either way: entry['file'] or entry.file.\"\"\"
+
+    def __getattr__(self, name):
+        if name == 'rows' and 'count' in self:
+            # A set's items, as rows(N) gives them: inputs[N].rows()
+            return lambda: _Rows(self['file'], self['count'])
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name)
+
+
 with open('inputs.json') as handle:
-    inputs = json.load(handle)
+    inputs = json.load(handle, object_hook=_Entry)
 
 
 def _value(text):
@@ -82,7 +98,7 @@ class _Rows:
     def __iter__(self):
         with open(self._path, newline='') as handle:
             for row in csv.DictReader(handle):
-                yield {key: _value(value) for key, value in row.items()}
+                yield _Entry((key, _value(value)) for key, value in row.items())
 
     def __len__(self):
         return self._count
@@ -110,14 +126,18 @@ SetOfCTFs), and:
                 mrcfile count them
   otherwise     its values by their names, "file" and "index" (if it has a file) and "samplingRate" (if any)
 It writes its results in output/:
-  volume.mrc    becomes the protocol's output volume (with the sampling rate of the first input that has one)
+  volume.mrc    becomes the protocol's output volume (with the pixel size given, else the sampling rate of the
+                first input that has one; with no inputs, inputs is an empty list)
+  mask.mrc      becomes its output mask (outputMask, a 3D mask that protocols taking a mask accept; values
+                from 0 to 1, a soft edge allowed), with that same sampling rate
   other *.mrc   become its output set of volumes, in the order of their names (several maps)
   result.txt    is shown in the protocol's summary
   *.png, *.jpg  plots, shown in the summary in the order of their names
   keep_N.txt    the ids (one per line) of the items of input N (counted from 1, a set) to keep: they become the
                 output outputSubsetN, a set of the same kind with those items as they are
 Besides Python's own modules it can use the libraries installed with Scipion (numpy, scipy, mrcfile,
-matplotlib drawing to files only, and where installed scikit-image, scikit-learn, tifffile, emtable). Where the server can, the script has no network and can write only in
+matplotlib drawing to files only, and where installed scikit-image, scikit-learn, tifffile, emtable for STAR
+files of other programs; never for the inputs, which are CSV files read with rows(N)). Where the server can, the script has no network and can write only in
 its own folder."""
 
 
@@ -129,8 +149,13 @@ class ProtCustomOperation(EMProtocol):
 
     def _defineParams(self, form):
         form.addSection(label='Input')
-        form.addParam('inputs', params.MultiPointerParam, pointerClass='EMObject', minNumObjects=1,
-                      label='Inputs', help='What the script reads, in this order (the variable inputs)')
+        form.addParam('inputs', params.MultiPointerParam, pointerClass='EMObject', minNumObjects=0,
+                      allowsNull=True, label='Inputs',
+                      help='What the script reads, in this order (the variable inputs); none for something made '
+                           'from nothing, e.g. a spherical mask')
+        form.addParam('samplingRate', params.FloatParam, default=0.0, label='Pixel size (A/px)',
+                      help='Of the maps the script writes. 0 takes the one of the first input that has one; '
+                           'needed when there are no inputs.')
         form.addSection(label='Operation')
         form.addParam('operation', params.TextParam, default='', label='What it does',
                       help='The operation in plain words, shown in the summary')
@@ -180,7 +205,14 @@ class ProtCustomOperation(EMProtocol):
         volumePath = os.path.join(folder, OUTPUT_VOLUME)
         if os.path.exists(volumePath):
             self._register(outputVolume=self._volume(volumePath, rate))
-        others = sorted(name for name in os.listdir(folder) if name.endswith('.mrc') and name != OUTPUT_VOLUME)
+        maskPath = os.path.join(folder, OUTPUT_MASK)
+        if os.path.exists(maskPath):
+            mask = emobj.VolumeMask()
+            mask.setFileName(maskPath)
+            mask.setSamplingRate(rate)
+            self._register(outputMask=mask)
+        others = sorted(name for name in os.listdir(folder)
+                        if name.endswith('.mrc') and name not in (OUTPUT_VOLUME, OUTPUT_MASK))
         if others:
             volumes = self._createSetOfVolumes()
             volumes.setSamplingRate(rate)
@@ -239,6 +271,9 @@ class ProtCustomOperation(EMProtocol):
         return [pointer for pointer in self.inputs if pointer.hasValue() and pointer.get() is not None]
 
     def _samplingRate(self):
+        given = self.samplingRate.get() if self.hasAttribute('samplingRate') else None
+        if given and given > 0:
+            return given
         for pointer in self._pointers():
             rate = getattr(pointer.get(), 'getSamplingRate', lambda: None)()
             if rate:
@@ -267,11 +302,33 @@ class ProtCustomOperation(EMProtocol):
             return {'x_px': None, 'y_px': None, 'z_px': None}
         return {'x_px': x, 'y_px': y, 'z_px': z}
 
+    def _producerOf(self, pointer):
+        """(the protocol that made the input, its output's name): from the pointer when it names them; for one
+        that points at the output itself, from the project's protocols."""
+        producer = pointer.getObjValue()
+        if isinstance(producer, Protocol) and pointer.getExtended():
+            return producer.getObjId(), pointer.getExtended()
+        item = pointer.get()
+        # An output kept by its protocol knows it, and its own name there
+        parentId = getattr(item, 'getObjParentId', lambda: None)()
+        if parentId:
+            name = str(getattr(item, 'getObjName', lambda: None)() or '')
+            # Some storages name it after its protocol: "57.outputVolumes"
+            prefix = '%s.' % parentId
+            return parentId, name[len(prefix):] if name.startswith(prefix) else name
+        try:
+            for protocol in self.getProject().getRuns(refresh=False):
+                for name, output in protocol.iterOutputAttributes():
+                    if output.getObjId() == item.getObjId():
+                        return protocol.getObjId(), name
+        except Exception as error:
+            self.warning('Could not find the protocol of input %s: %s' % (item.getObjId(), error))
+        return (producer.getObjId() if producer is not None else None), pointer.getExtended() or ''
+
     def _describe(self, number, pointer, folder):
         item = pointer.get()
-        producer = pointer.getObjValue()
-        entry = {'protocolId': producer.getObjId() if producer is not None else None,
-                 'output': pointer.getExtended() or '', 'type': item.getClassName()}
+        protocolId, output = self._producerOf(pointer)
+        entry = {'protocolId': protocolId, 'output': output, 'type': item.getClassName()}
         rate = getattr(item, 'getSamplingRate', lambda: None)()
         if rate:
             entry['samplingRate'] = rate
@@ -326,8 +383,9 @@ class ProtCustomOperation(EMProtocol):
     # --------------------------- INFO functions -----------------------------
     def _validate(self):
         errors = []
-        if not self._pointers():
-            errors.append('Give at least one input.')
+        given = self.samplingRate.get() if self.hasAttribute('samplingRate') else None
+        if not self._pointers() and not (given and given > 0):
+            errors.append('Without inputs, give the pixel size of what the script makes.')
         code = self.script.get() or ''
         if not code.strip():
             errors.append('The script is empty.')

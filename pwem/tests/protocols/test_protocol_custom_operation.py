@@ -93,6 +93,7 @@ class TestCustomOperation(BaseTest):
                                         samplingRate=1.5)
         cls.launchProtocol(protImportSet)
         cls.volumes = protImportSet.outputVolumes
+        cls.volumesProtocolId = protImportSet.getObjId()
 
     def _operation(self, script, **kwargs):
         protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Negate the map', script=script,
@@ -117,6 +118,35 @@ class TestCustomOperation(BaseTest):
             self.assertEqual(float(handle.data.mean()), -2.0)
         self.assertIn('Volume mean 2.0 at 1.50 A/px', '\n'.join(protocol.summary()))
         self.assertTrue(os.path.exists(protocol._getExtraPath('operation.py')))
+
+    def testTheInputSaysItsProtocolAndOutputEvenWhenPointedDirectly(self):
+        script = ("open('output/result.txt', 'w').write('%s %s' % (inputs[0].protocolId, inputs[0].output))\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Where from', script=script)
+        protocol.inputs.append(self._pointerTo(self.volumes))
+        self.launchProtocol(protocol)
+        self.assertIn('%s outputVolumes' % self.volumesProtocolId, '\n'.join(protocol.summary()))
+
+    def testAMaskIsAMask(self):
+        script = ("import mrcfile\nimport numpy as np\n"
+                  "data = mrcfile.open(inputs[0]['file']).data\n"
+                  "with mrcfile.new('output/mask.mrc') as handle:\n"
+                  "    handle.set_data((data > 1).astype(np.float32))\n")
+        protocol = self._operation(script)
+        self.launchProtocol(protocol)
+        mask = protocol.outputMask
+        self.assertEqual(mask.getClassName(), 'VolumeMask')
+        self.assertAlmostEqual(mask.getSamplingRate(), 1.5)
+        self.assertFalse(protocol.hasAttribute('outputVolumes'))
+
+    def testInputsAndRowsAreReadWithADotToo(self):
+        script = ("first = rows(0)[0]\n"
+                  "assert inputs[0].file == inputs[0]['file'] and first.id == first['id']\n"
+                  "assert len(inputs[0].rows()) == 2 and inputs[0].rows()[0].id == first.id\n"
+                  "open('output/result.txt', 'w').write('%s %d' % (inputs[0].type, inputs[0].count))\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Read with dots', script=script)
+        protocol.inputs.append(self._pointerTo(self.volumes))
+        self.launchProtocol(protocol)
+        self.assertIn('SetOfVolumes 2', '\n'.join(protocol.summary()))
 
     def testASetComesAsACsv(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Count the maps', script=SET_SCRIPT)
@@ -220,11 +250,26 @@ class TestCustomOperation(BaseTest):
         with self.assertRaises(Exception):
             self.launchProtocol(protocol)
 
-    def testValidateNeedsAnInputAndAScriptThatCompiles(self):
+    def testValidateNeedsAnInputOrAPixelSizeAndAScriptThatCompiles(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, script='if True print(1)')
         errors = protocol.validate()
-        self.assertTrue(any('at least one input' in error for error in errors))
+        self.assertTrue(any('give the pixel size' in error for error in errors))
         self.assertTrue(any('syntax error in line 1' in error for error in errors))
+        withSize = self.newProtocol(emprot.ProtCustomOperation, script='print(1)', samplingRate=0.7)
+        self.assertEqual(withSize.validate(), [])
+
+    def testAMaskMadeFromNothing(self):
+        script = ("import mrcfile\nimport numpy as np\n"
+                  "assert inputs == []\n"
+                  "z, y, x = np.ogrid[:32, :32, :32]\n"
+                  "sphere = ((x - 16) ** 2 + (y - 16) ** 2 + (z - 16) ** 2 <= 10 ** 2).astype(np.float32)\n"
+                  "with mrcfile.new('output/mask.mrc') as handle:\n"
+                  "    handle.set_data(sphere)\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='A sphere of radius 10 px',
+                                    script=script, samplingRate=0.7)
+        self.launchProtocol(protocol)
+        self.assertEqual(protocol.outputMask.getClassName(), 'VolumeMask')
+        self.assertAlmostEqual(protocol.outputMask.getSamplingRate(), 0.7)
 
     def testTheSandboxKeepsTheScriptInItsFolder(self):
         import shutil
