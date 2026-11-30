@@ -148,6 +148,18 @@ class TestCustomOperation(BaseTest):
         self.launchProtocol(protocol)
         self.assertIn('SetOfVolumes 2', '\n'.join(protocol.summary()))
 
+    def testAFlatMaskIsA2DMask(self):
+        script = ("import mrcfile\nimport numpy as np\n"
+                  "y, x = np.ogrid[:64, :64]\n"
+                  "circle = ((x - 32) ** 2 + (y - 32) ** 2 <= 20 ** 2).astype(np.float32)\n"
+                  "with mrcfile.new('output/mask.mrc') as handle:\n"
+                  "    handle.set_data(circle)\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='A circle', script=script,
+                                    samplingRate=0.79)
+        self.launchProtocol(protocol)
+        self.assertEqual(protocol.outputMask.getClassName(), 'Mask')
+        self.assertAlmostEqual(protocol.outputMask.getSamplingRate(), 0.79)
+
     def testASetComesAsACsv(self):
         protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Count the maps', script=SET_SCRIPT)
         protocol.inputs.append(self._pointerTo(self.volumes))

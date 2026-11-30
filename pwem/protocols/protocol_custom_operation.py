@@ -128,8 +128,11 @@ SetOfCTFs), and:
 It writes its results in output/:
   volume.mrc    becomes the protocol's output volume (with the pixel size given, else the sampling rate of the
                 first input that has one; with no inputs, inputs is an empty list)
-  mask.mrc      becomes its output mask (outputMask, a 3D mask that protocols taking a mask accept; values
-                from 0 to 1, a soft edge allowed), with that same sampling rate
+  mask.mrc      becomes its output mask (outputMask, that protocols taking a mask accept; values from 0 to 1,
+                a soft edge allowed): a 2D mask when it is an image (one slice, e.g. a circle), else a 3D one
+Write maps with mrcfile: with mrcfile.new('output/x.mrc', overwrite=True) as handle:
+handle.set_data(array.astype(numpy.float32)). The protocol gives its outputs their pixel size: the script need
+not set it (if it does: handle.voxel_size = size).
   other *.mrc   become its output set of volumes, in the order of their names (several maps)
   result.txt    is shown in the protocol's summary
   *.png, *.jpg  plots, shown in the summary in the order of their names
@@ -207,7 +210,8 @@ class ProtCustomOperation(EMProtocol):
             self._register(outputVolume=self._volume(volumePath, rate))
         maskPath = os.path.join(folder, OUTPUT_MASK)
         if os.path.exists(maskPath):
-            mask = emobj.VolumeMask()
+            # A flat one (one slice) is a 2D mask, as for 2D classes; else a 3D one
+            mask = emobj.Mask() if self._isFlat(maskPath) else emobj.VolumeMask()
             mask.setFileName(maskPath)
             mask.setSamplingRate(rate)
             self._register(outputMask=mask)
@@ -252,6 +256,16 @@ class ProtCustomOperation(EMProtocol):
         """The ids listed, whatever separates them (lines, commas, or a written "\\n")."""
         with open(path) as handle:
             return {int(word) for word in re.findall(r'\d+', handle.read())}
+
+    @staticmethod
+    def _isFlat(path):
+        """Whether the map has a single slice (an image)."""
+        try:
+            import mrcfile
+            with mrcfile.open(path, header_only=True, permissive=True) as handle:
+                return int(handle.header.nz) <= 1
+        except Exception:
+            return False
 
     @staticmethod
     def _volume(path, rate):
