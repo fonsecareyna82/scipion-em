@@ -2348,6 +2348,7 @@ class SetOfClasses(EMSet):
         inputSet = self.getImages()
         iterParams = iterParams or {}
         cancelNext = False
+        row = None  # kept while next() is cancelled: the pending row waits for its item
 
         # For each item in the input set: Particles tipically (which will contribute to the main items here: class2d or 3d).
         for item in inputSet.iterItems(**iterParams):
@@ -2360,8 +2361,8 @@ class SetOfClasses(EMSet):
                 # If we need have a callback to update the item
                 if updateItemCallback:
 
-                    action, cancelNext = self._updateItem(cancelNext, cancelNextWhenAppendIsFalse, itemDataIterator, newItem,
-                                     raiseOnNextFailure, updateItemCallback)
+                    action, cancelNext, row = self._updateItem(cancelNext, cancelNextWhenAppendIsFalse, itemDataIterator,
+                                                               newItem, raiseOnNextFailure, updateItemCallback, row)
 
                     if action == LoopActions.BREAK:
                         break
@@ -2388,10 +2389,9 @@ class SetOfClasses(EMSet):
             self.update(classItem)
 
     def _updateItem(self, cancelNext, cancelNextWhenAppendIsFalse, itemDataIterator, newItem, raiseOnNextFailure,
-                    updateItemCallback)->LoopActions:
-        # Declare row
-        row = None
-
+                    updateItemCallback, row=None):
+        """ Returns (action, cancelNext, row). When next() is cancelled the previous row is passed again, so
+        an item skipped because it is not in the rows does not make the following items lose that row. """
         # If next is not canceled and have and iterator to do the next()
         if not cancelNext and itemDataIterator is not None:
             try:
@@ -2403,7 +2403,7 @@ class SetOfClasses(EMSet):
                     raise ex
                 else:
                     # tolerate next execeptions
-                    return LoopActions.BREAK, cancelNext
+                    return LoopActions.BREAK, cancelNext, row
         # Update items using callback
         try:
             updateItemCallback(newItem, row)
@@ -2415,9 +2415,9 @@ class SetOfClasses(EMSet):
         # _appendItem to False do not append the item
         if not getattr(newItem, "_appendItem", True):
             cancelNext = cancelNextWhenAppendIsFalse
-            return LoopActions.CONTINUE, cancelNext
+            return LoopActions.CONTINUE, cancelNext, row
 
-        return LoopActions.NONE, cancelNext
+        return LoopActions.NONE, cancelNext, row
 
     def _get_or_create_class(self, clsDict, ref, updateClassCallback):
         # Register a new class set if the ref was not found.

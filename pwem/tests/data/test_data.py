@@ -949,6 +949,34 @@ class TestSetOfClasses2D(BaseTest):
             self.assertEqual(cls.getSize(), sizes[i])
         clsSet.clear()  # Close db connection and clean data
 
+    def test_classifyRowsOfSomeItems(self):
+        """ Rows only for some items, as a classification that keeps part of the particles: an item without row
+        must not lose the pending row for the next items, even when the first items have no row. """
+        particles = emobj.SetOfParticles(filename=self.getOutputPath('classifyParticles.sqlite'))
+        for itemId in range(1, 11):
+            particle = emobj.Particle(objId=itemId)
+            particle.setLocation(itemId, 'particles.mrcs')
+            particles.append(particle)
+        particles.write()
+
+        kept = [3, 4, 8]
+
+        def update(item, row):
+            if row is not None and row['id'] == item.getObjId():
+                item.setClassId(row['classId'])
+            else:
+                item._appendItem = False
+
+        classes = emobj.SetOfClasses2D(filename=self.getOutputPath('classifyClasses.sqlite'))
+        classes.setImages(particles)
+        classes.classifyItems(updateItemCallback=update,
+                              itemDataIterator=iter([{'id': i, 'classId': 1 + i % 2} for i in kept]),
+                              raiseOnNextFailure=False, cancelNextWhenAppendIsFalse=True)
+
+        found = sorted(img.getObjId() for cls in classes for img in cls)
+        self.assertEqual(found, kept)
+        self.assertEqual(sorted(cls.getObjId() for cls in classes), [1, 2])
+
 
 class TestTransform(BaseTest):
 
