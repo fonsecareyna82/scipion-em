@@ -1,3 +1,5 @@
+V4.0.0 (Flavius):
+   - Version of the ScipionWeb release
 V3.11.1:
    - Fix: Compose object types properly when creating subsets
    - Fix: Prevent duplicated object insertion
