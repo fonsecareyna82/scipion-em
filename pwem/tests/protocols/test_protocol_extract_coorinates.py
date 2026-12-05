@@ -39,14 +39,10 @@ class TestExtractCoordinates(unittest.TestCase):
     def test_ProcessedParticleIdsAreRestoredFromOutputAndTemporarySets(self):
         protocol = ProtExtractCoords()
 
+        # The output itself is asked, never opened again by its file name
         outputCoordinates = MagicMock()
-        outputCoordinates.getFileName.return_value = (
-            "/tmp/coordinates.sqlite"
-        )
+        outputCoordinates.getIdSet.return_value = {10, 11}
         protocol.outputCoordinates = outputCoordinates
-
-        persistedSet = MagicMock()
-        persistedSet.getIdSet.return_value = {10, 11}
 
         tmpSetA = MagicMock()
         tmpSetA.getIdSet.return_value = {11, 12}
@@ -56,7 +52,7 @@ class TestExtractCoordinates(unittest.TestCase):
 
         with patch(
             "pwem.protocols.protocol_extract_coordinates.emobj.SetOfCoordinates",
-            side_effect=[persistedSet, tmpSetA, tmpSetB],
+            side_effect=[tmpSetA, tmpSetB],
         ), patch(
             "pwem.protocols.protocol_extract_coordinates.pwutils.glob",
             return_value=[
@@ -67,7 +63,8 @@ class TestExtractCoordinates(unittest.TestCase):
             processedIds = protocol._getProcessedParticleIds()
 
         self.assertEqual({10, 11, 12, 13}, processedIds)
-        persistedSet.close.assert_called_once_with()
+        outputCoordinates.getFileName.assert_not_called()
+        outputCoordinates.close.assert_not_called()
         tmpSetA.close.assert_called_once_with()
         tmpSetB.close.assert_called_once_with()
 
@@ -101,25 +98,19 @@ class TestExtractCoordinates(unittest.TestCase):
         partsSet.getSize.return_value = 2
         partsSet.isStreamClosed.return_value = False
 
-        inputMics = MagicMock()
-        inputMics.getFileName.return_value = "/tmp/micrographs.sqlite"
-        inputParts = MagicMock()
-        inputParts.getFileName.return_value = "/tmp/particles.sqlite"
+        # The input Sets themselves, never opened again by their file names
+        protocol.getInputMicrographs = Mock(return_value=micsSet)
+        protocol.getInputParticles = Mock(return_value=partsSet)
 
-        protocol.getInputMicrographs = Mock(return_value=inputMics)
-        protocol.getInputParticles = Mock(return_value=inputParts)
-
-        with patch(
-            "pwem.protocols.protocol_extract_coordinates.emobj.SetOfMicrographs",
-            return_value=micsSet,
-        ), patch(
-            "pwem.protocols.protocol_extract_coordinates.emobj.SetOfParticles",
-            return_value=partsSet,
-        ):
-            newParts, streamClosed = protocol.loadInputs()
+        newParts, streamClosed = protocol.loadInputs()
 
         self.assertEqual([11], newParts)
         self.assertFalse(streamClosed)
+        for inputSet in (micsSet, partsSet):
+            inputSet.loadAllProperties.assert_called_once_with()
+            inputSet.getFileName.assert_not_called()
+            # Other code holds them: not closed here
+            inputSet.close.assert_not_called()
 
     def test_TemporaryCoordinatesAlreadyPersistedAreNotCopiedAgain(self):
         protocol = ProtExtractCoords()

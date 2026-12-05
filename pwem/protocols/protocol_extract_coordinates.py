@@ -395,12 +395,9 @@ class ProtExtractCoords(ProtParticlePickingAuto):
 
         outputCoords = getattr(self, 'outputCoordinates', None)
         if outputCoords is not None:
-            outputFile = outputCoords.getFileName()
-            if outputFile:
-                outputSet = emobj.SetOfCoordinates(filename=outputFile)
-                outputSet.loadAllProperties()
-                processedIds.update(outputSet.getIdSet())
-                outputSet.close()
+            # The output itself, not opened again by its file name (that
+            # makes some storages write a whole copy of it)
+            processedIds.update(getStoredIds(outputCoords))
 
         for tmpFile in pwutils.glob(self.getTmpOutputPath('*')):
             tmpSet = emobj.SetOfCoordinates(filename=tmpFile)
@@ -411,8 +408,9 @@ class ProtExtractCoords(ProtParticlePickingAuto):
         return processedIds
 
     def loadInputs(self):
-        micsFn = self.getInputMicrographs().getFileName()
-        micsSet = emobj.SetOfMicrographs(filename=micsFn)
+        # The input Sets themselves, with their properties read again: opening
+        # them again by file name makes some storages write a whole copy.
+        micsSet = self.getInputMicrographs()
         micsSet.loadAllProperties()
 
         availableMics = set()
@@ -420,10 +418,8 @@ class ProtExtractCoords(ProtParticlePickingAuto):
             availableMics.add(mic.getObjId())
 
         micsSetClosed = micsSet.isStreamClosed()
-        micsSet.close()
 
-        partsFn = self.getInputParticles().getFileName()
-        partsSet = emobj.SetOfParticles(filename=partsFn)
+        partsSet = self.getInputParticles()
         partsSet.loadAllProperties()
 
         # Track particles, not micrographs. A streaming producer may publish
@@ -448,7 +444,6 @@ class ProtExtractCoords(ProtParticlePickingAuto):
 
         self.inputSize = partsSet.getSize()
         partSetClosed = partsSet.isStreamClosed()
-        partsSet.close()
 
         return newParts, micsSetClosed and partSetClosed
 

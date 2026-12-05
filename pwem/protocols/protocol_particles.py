@@ -320,14 +320,11 @@ class ProtExtractParticles(ProtParticles):
         This condition determines if the processing is complete when all the
         micrographs associated with the input coordinates have been processed.
         """
-        coordsFn = self.inputCoordinates.get().getFileName()
-        coordSet = emobj.SetOfCoordinates(filename=coordsFn)
+        # The input Set itself, not opened again by its file name (that
+        # makes some storages write a whole copy of it)
+        coordSet = self.inputCoordinates.get()
         coordSet.loadAllProperties()
-
-        try:
-            currentPicsMics = coordSet.getUniqueValues("_micName")
-        finally:
-            coordSet.close()
+        currentPicsMics = coordSet.getUniqueValues("_micName")
 
         return len(self.micDict) == len(currentPicsMics)
 
@@ -428,11 +425,12 @@ class ProtExtractParticles(ProtParticles):
         a = datetime.now()
         counter = 1
 
-        coordsFn = self.getCoords().getFileName()
-        self.debug("Loading input db: %s" % coordsFn)
-        coordSet = emobj.SetOfCoordinates(filename=coordsFn)
+        # The input Set itself, not opened again by its file name (that
+        # makes some storages write a whole copy of it)
+        coordSet = self.getCoords()
         # FIXME: Temporary to avoid loadAllPropertiesFail
-        coordSet._xmippMd = pwobj.String()
+        if not hasattr(coordSet, '_xmippMd'):
+            coordSet._xmippMd = pwobj.String()
         coordSet.loadAllProperties()
 
         micList = dict()  # To store a dictionary with mics with coordinates
@@ -458,9 +456,7 @@ class ProtExtractParticles(ProtParticles):
                 micList[micKey] = mic
 
         self.coordsClosed = coordSet.isStreamClosed()
-        coordSet.close()
         self.debug("Coords are closed? %s" % self.coordsClosed)
-        self.debug("Closed db.")
 
         return micList
 

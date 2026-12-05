@@ -92,6 +92,68 @@ class TestStreamingInputReload(unittest.TestCase):
         self.assertTrue(closed)
 
 
+    def test_PickingSeesWhatTheProducerAddsAndWhenItCloses(self):
+        from pwem.protocols.protocol_particles_picking import ProtParticlePickingAuto
+
+        path = os.path.join(self.folder, "micrographs.sqlite")
+        self._produce(emobj.SetOfMicrographs, emobj.Micrograph, path, ["a.mrc"], closed=False)
+        consumerSet = emobj.SetOfMicrographs(filename=path)
+        self._noFileNames(consumerSet)
+        protocol = SimpleNamespace(micDict={}, debug=lambda *args: None)
+
+        def load():
+            return ProtParticlePickingAuto._loadSet(protocol, consumerSet, emobj.SetOfMicrographs,
+                                                    lambda mic: os.path.basename(mic.getFileName()))
+
+        newItems, closed = load()
+        self.assertEqual((list(newItems), closed), (["a.mrc"], False))
+
+        protocol.micDict["a.mrc"] = newItems["a.mrc"]
+        self._produce(emobj.SetOfMicrographs, emobj.Micrograph, path, ["b.mrc"], closed=True)
+        newItems, closed = load()
+        self.assertEqual((list(newItems), closed), (["b.mrc"], True))
+
+    def _produceCoordinates(self, path, micIds, closed):
+        """The picker: appends one coordinate per micrograph id to its coordinates file."""
+        existed = os.path.exists(path)
+        produced = emobj.SetOfCoordinates(filename=path)
+        if existed:
+            produced.loadAllProperties()
+            produced.enableAppend()
+        produced.setBoxSize(64)
+        for micId in micIds:
+            coord = emobj.Coordinate()
+            coord.setPosition(10 * micId, 20)
+            coord.setMicId(micId)
+            coord.setMicName("mic%d" % micId)
+            produced.append(coord)
+        produced.setStreamState(Set.STREAM_CLOSED if closed else Set.STREAM_OPEN)
+        produced.write()
+        produced.close()
+
+    def test_ExtractionReadsTheCoordinatesItselfAsThePickerAddsThem(self):
+        from pwem.protocols.protocol_particles import ProtExtractParticles
+
+        path = os.path.join(self.folder, "coordinates.sqlite")
+        self._produceCoordinates(path, [1], closed=False)
+        coordSet = emobj.SetOfCoordinates(filename=path)
+        self._noFileNames(coordSet)
+        mics = {"mic%d" % i: emobj.Micrograph(location="mic%d.mrc" % i) for i in (1, 2)}
+        for micId, mic in enumerate(mics.values(), 1):
+            mic.setObjId(micId)
+        protocol = SimpleNamespace(inputCoordinates=_Input(coordSet), getCoords=lambda: coordSet,
+                                   micDict={"mic1": mics["mic1"]}, coordDict={}, debug=lambda *args: None)
+
+        self.assertEqual(list(ProtExtractParticles._loadInputCoords(protocol, mics)), ["mic1"])
+        self.assertFalse(protocol.coordsClosed)
+        self.assertTrue(ProtExtractParticles._areAllMicsProcessed(protocol))
+
+        self._produceCoordinates(path, [2], closed=True)
+        self.assertFalse(ProtExtractParticles._areAllMicsProcessed(protocol))
+        self.assertEqual(sorted(ProtExtractParticles._loadInputCoords(protocol, mics)), ["mic1", "mic2"])
+        self.assertTrue(protocol.coordsClosed)
+        self.assertEqual(len(protocol.coordDict[2]), 1)
+
     def test_StoredIdsOfANewOutputAreNone(self):
         from pwem.utils import getStoredIds
         path = os.path.join(self.folder, "output.sqlite")

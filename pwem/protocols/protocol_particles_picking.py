@@ -325,9 +325,9 @@ class ProtParticlePickingAuto(ProtParticlePicking):
         This can be used to load new micrographs for picking as well as
         new CTF (if used) in streaming.
         """
-        setFn = inputSet.getFileName()
-        self.debug("Loading input db: %s" % setFn)
-        updatedSet = SetClass(filename=setFn)
+        # The input Set itself, with its properties read again: opening it
+        # again by its file name makes some storages write a whole copy.
+        updatedSet = inputSet
         updatedSet.loadAllProperties()
         newItemDict = OrderedDict()
         for item in updatedSet:
@@ -335,8 +335,6 @@ class ProtParticlePickingAuto(ProtParticlePicking):
             if micKey not in self.micDict:
                 newItemDict[micKey] = item.clone()
         streamClosed = updatedSet.isStreamClosed()
-        updatedSet.close()
-        self.debug("Closed db.")
 
         return newItemDict, streamClosed
 

@@ -127,7 +127,9 @@ class ProtImportImages(ProtImportFiles):
         # Call a function that should be implemented by each subclass
         self.setSamplingRate(imgSet)
         
-        outFiles = [imgSet.getFileName()]
+        # Only the image files: the Set is checked as an output, and asking for its
+        # file name makes some storages write a temporary copy that a Continue would miss
+        outFiles = []
         imgh = ImageHandler()
         img = imgSet.ITEM_TYPE()
         img.setAcquisition(acquisition)
@@ -217,7 +219,9 @@ class ProtImportImages(ProtImportFiles):
         self.fillAcquisition(acquisition)
         # Call a function that should be implemented by each subclass
         self.setSamplingRate(imgSet)
-        outFiles = [imgSet.getFileName()]
+        # Only the image files: the Set is checked as an output, and asking for its
+        # file name makes some storages write a temporary copy that a Continue would miss
+        outFiles = []
         imgh = ImageHandler()
         img = imgSet.ITEM_TYPE()
         img.setAcquisition(acquisition)
