@@ -727,6 +727,69 @@ class ProtCreateMask(BatchProtocol):
         return self._summary()
 
 
+class ProtFitAtomStructByHand(BatchProtocol):
+    """ An atomic model moved by hand over a map in the viewer, saved as a new model: the original is not
+    changed. The rotation and translation are applied as a rigid body (x' = R x + t, in Å). """
+    _label = 'fit atomic model by hand'
+
+    def _defineParams(self, form):
+        form.addHidden('inputStructure', PointerParam, pointerClass='AtomStruct',
+                       help='The atomic model that was moved')
+        form.addHidden('inputVolume', PointerParam, pointerClass='Volume', allowsNull=True,
+                       help='The map the model was fitted into')
+        form.addHidden('rotation', StringParam, default='1 0 0 0 1 0 0 0 1',
+                       help='Rotation, 9 values row by row')
+        form.addHidden('translation', StringParam, default='0 0 0',
+                       help='Translation in Å, applied after the rotation')
+
+    def _insertAllSteps(self):
+        self._insertFunctionStep(self.createOutputStep)
+
+    def _outputFileName(self, inputFileName):
+        base, extension = os.path.splitext(os.path.basename(inputFileName))
+        return self._getPath('%s_fitted%s' % (base, extension or '.cif'))
+
+    def createOutputStep(self):
+        from pwem.convert.rigid_fit import (parse_rotation, parse_translation,
+                                            transform_atom_struct_file)
+        structure = self.inputStructure.get()
+        inputFile = structure.getFileName()
+        outputFile = self._outputFileName(inputFile)
+        transform_atom_struct_file(inputFile, outputFile, parse_rotation(self.rotation.get()),
+                                   parse_translation(self.translation.get()))
+
+        output = emobj.AtomStruct(filename=outputFile)
+        volume = self.inputVolume.get() if self.inputVolume.hasValue() else None
+        if volume is not None:
+            output.setVolume(volume)
+        self._defineOutputs(outputAtomStruct=output)
+        self._defineSourceRelation(self.inputStructure, output)
+        if volume is not None:
+            self._defineSourceRelation(self.inputVolume, output)
+
+    def _validate(self):
+        from pwem.convert.rigid_fit import parse_rotation, parse_translation
+        errors = []
+        try:
+            parse_rotation(self.rotation.get())
+            parse_translation(self.translation.get())
+        except ValueError as error:
+            errors.append(str(error))
+        return errors
+
+    def _summary(self):
+        summary = []
+        if self.hasAttribute('outputAtomStruct'):
+            summary.append('Atomic model %s moved by hand%s.'
+                           % (self.getObjectTag('inputStructure'),
+                              ' into map %s' % self.getObjectTag('inputVolume')
+                              if self.inputVolume.hasValue() else ''))
+        return summary
+
+    def _methods(self):
+        return self._summary()
+
+
 class ProtCreateFSC(BatchProtocol):
 
     def _defineParams(self, form):
