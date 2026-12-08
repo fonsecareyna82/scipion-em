@@ -733,10 +733,14 @@ class ProtFitAtomStructByHand(BatchProtocol):
     _label = 'fit atomic model by hand'
 
     def _defineParams(self, form):
-        form.addHidden('inputStructure', PointerParam, pointerClass='AtomStruct',
-                       help='The atomic model that was moved')
-        form.addHidden('inputVolume', PointerParam, pointerClass='Volume', allowsNull=True,
-                       help='The map the model was fitted into')
+        form.addSection(label='Input')
+        form.addParam('inputStructure', PointerParam, pointerClass='AtomStruct', important=True,
+                      label='Atomic model',
+                      help='The atomic model that was moved by hand in the viewer of the map. The move was made '
+                           'for this model: choosing another one moves it the same way.')
+        form.addParam('inputVolume', PointerParam, pointerClass='Volume', allowsNull=True,
+                      label='Map',
+                      help='The map the model was fitted into; the new model is associated with it.')
         form.addHidden('rotation', StringParam, default='1 0 0 0 1 0 0 0 1',
                        help='Rotation, 9 values row by row')
         form.addHidden('translation', StringParam, default='0 0 0',
