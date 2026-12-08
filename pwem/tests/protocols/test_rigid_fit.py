@@ -5,8 +5,8 @@ import unittest
 
 import numpy as np
 
-from pwem.convert.rigid_fit import (parse_rotation, parse_translation, transform_atom_struct_file,
-                                    transform_pdb_lines)
+from pwem.convert.rigid_fit import (parse_chain_moves, parse_rotation, parse_translation,
+                                    transform_atom_struct_file, transform_pdb_lines)
 
 PDB = """HEADER    TEST
 ATOM      1  N   ALA A   1      10.000  20.000  30.000  1.00 40.00           N
@@ -89,6 +89,35 @@ class TestRigidFit(unittest.TestCase):
                     self.assertEqual(data["_atom_site.Cartn_x"], ["-20.000", "-20.000"])
                     self.assertEqual(data["_atom_site.Cartn_y"], ["10.000", "11.000"])
                     self.assertEqual(data["_struct.title"], ["kept as it is"])
+
+    def test_chain_moves(self):
+        moves = parse_chain_moves('{"B": [0, -1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 5]}')
+        self.assertEqual(list(moves), ["B"])
+        self.assertEqual(parse_chain_moves(""), {})
+        for bad in ("[1]", '{"A": [1, 2]}', "not json", '{"A": [2,0,0,0,1,0,0,0,1,0,0,0]}'):
+            with self.assertRaises(ValueError):
+                parse_chain_moves(bad)
+
+        pdb = (PDB.replace("ALA A   1", "ALA B   1", 2)).splitlines(True)  # atom 1 (and its ANISOU) in chain B
+        lines = transform_pdb_lines(pdb, np.eye(3), np.array([1.0, 0.0, 0.0]), moves)
+        # Chain B by its own move, chain A by the one of the whole model
+        self.assertEqual([float(lines[1][30:38]), float(lines[1][38:46]), float(lines[1][46:54])], [-20.0, 10.0, 35.0])
+        self.assertEqual([int(lines[2][28 + 7 * k:35 + 7 * k]) for k in range(3)], [1000, 2000, 3000])
+        self.assertEqual([float(lines[3][30:38]), float(lines[3][38:46]), float(lines[3][46:54])], [-0.5, 0.0, 2.25])
+
+    def test_chain_moves_in_cif(self):
+        cif = CIF.replace("_atom_site.label_asym_id\n", "_atom_site.label_asym_id\n_atom_site.auth_asym_id\n")
+        cif = cif.replace("ATOM 1 N N ALA A 1", "ATOM 1 N N ALA A X 1").replace("ATOM 2 C CA ALA A 1", "ATOM 2 C CA ALA A Y 1")
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = os.path.join(folder, "m.cif"), os.path.join(folder, "out.cif")
+            with open(source, "w") as handle:
+                handle.write(cif)
+            # Chains go by their author id (X, Y), as the viewer names them
+            transform_atom_struct_file(source, target, np.eye(3), [0.0, 0.0, 0.0],
+                                       parse_chain_moves('{"Y": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1]}'))
+            from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+            data = MMCIF2Dict(target)
+            self.assertEqual(data["_atom_site.Cartn_z"], ["30.000", "31.000"])
 
 
 if __name__ == "__main__":

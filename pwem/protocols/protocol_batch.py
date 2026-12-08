@@ -741,6 +741,9 @@ class ProtFitAtomStructByHand(BatchProtocol):
                        help='Rotation, 9 values row by row')
         form.addHidden('translation', StringParam, default='0 0 0',
                        help='Translation in Å, applied after the rotation')
+        form.addHidden('chainMoves', StringParam, default='',
+                       help='Chains moved on their own, as JSON {chain: [9 rotation values row by row, '
+                            '3 translation values in Å]}; the other chains take the move above')
 
     def _insertAllSteps(self):
         self._insertFunctionStep(self.createOutputStep)
@@ -750,13 +753,14 @@ class ProtFitAtomStructByHand(BatchProtocol):
         return self._getPath('%s_fitted%s' % (base, extension or '.cif'))
 
     def createOutputStep(self):
-        from pwem.convert.rigid_fit import (parse_rotation, parse_translation,
+        from pwem.convert.rigid_fit import (parse_chain_moves, parse_rotation, parse_translation,
                                             transform_atom_struct_file)
         structure = self.inputStructure.get()
         inputFile = structure.getFileName()
         outputFile = self._outputFileName(inputFile)
         transform_atom_struct_file(inputFile, outputFile, parse_rotation(self.rotation.get()),
-                                   parse_translation(self.translation.get()))
+                                   parse_translation(self.translation.get()),
+                                   parse_chain_moves(self.chainMoves.get()))
 
         output = emobj.AtomStruct(filename=outputFile)
         volume = self.inputVolume.get() if self.inputVolume.hasValue() else None
@@ -768,11 +772,12 @@ class ProtFitAtomStructByHand(BatchProtocol):
             self._defineSourceRelation(self.inputVolume, output)
 
     def _validate(self):
-        from pwem.convert.rigid_fit import parse_rotation, parse_translation
+        from pwem.convert.rigid_fit import parse_chain_moves, parse_rotation, parse_translation
         errors = []
         try:
             parse_rotation(self.rotation.get())
             parse_translation(self.translation.get())
+            parse_chain_moves(self.chainMoves.get())
         except ValueError as error:
             errors.append(str(error))
         return errors
