@@ -744,6 +744,9 @@ class ProtFitAtomStructByHand(BatchProtocol):
         form.addHidden('chainMoves', StringParam, default='',
                        help='Chains moved on their own, as JSON {chain: [9 rotation values row by row, '
                             '3 translation values in Å]}; the other chains take the move above')
+        form.addHidden('moveSteps', StringParam, default='',
+                       help='Moves of parts (chains, ranges of residues, the side of a hinge) made after the '
+                            'moves above, in order, as a JSON list (see pwem.convert.rigid_fit.parse_move_steps)')
 
     def _insertAllSteps(self):
         self._insertFunctionStep(self.createOutputStep)
@@ -753,14 +756,15 @@ class ProtFitAtomStructByHand(BatchProtocol):
         return self._getPath('%s_fitted%s' % (base, extension or '.cif'))
 
     def createOutputStep(self):
-        from pwem.convert.rigid_fit import (parse_chain_moves, parse_rotation, parse_translation,
-                                            transform_atom_struct_file)
+        from pwem.convert.rigid_fit import (parse_chain_moves, parse_move_steps, parse_rotation,
+                                            parse_translation, transform_atom_struct_file)
         structure = self.inputStructure.get()
         inputFile = structure.getFileName()
         outputFile = self._outputFileName(inputFile)
         transform_atom_struct_file(inputFile, outputFile, parse_rotation(self.rotation.get()),
                                    parse_translation(self.translation.get()),
-                                   parse_chain_moves(self.chainMoves.get()))
+                                   parse_chain_moves(self.chainMoves.get()),
+                                   parse_move_steps(self.moveSteps.get()))
 
         output = emobj.AtomStruct(filename=outputFile)
         volume = self.inputVolume.get() if self.inputVolume.hasValue() else None
@@ -772,12 +776,14 @@ class ProtFitAtomStructByHand(BatchProtocol):
             self._defineSourceRelation(self.inputVolume, output)
 
     def _validate(self):
-        from pwem.convert.rigid_fit import parse_chain_moves, parse_rotation, parse_translation
+        from pwem.convert.rigid_fit import (parse_chain_moves, parse_move_steps, parse_rotation,
+                                            parse_translation)
         errors = []
         try:
             parse_rotation(self.rotation.get())
             parse_translation(self.translation.get())
             parse_chain_moves(self.chainMoves.get())
+            parse_move_steps(self.moveSteps.get())
         except ValueError as error:
             errors.append(str(error))
         return errors

@@ -73,20 +73,107 @@ def parse_chain_moves(text):
     return moves
 
 
+# Atoms of the hinge residue that go with the part after it (the carbonyl) or before it (the amide): the part
+# turns about the alpha carbon of the hinge, so the chain stays joined there
+HINGE_AFTER_ATOMS = {"C", "O", "OXT"}
+HINGE_BEFORE_ATOMS = {"N", "H", "H1", "H2", "H3"}
+
+
+class MovePart:
+    """ What a move step moves: the whole model, a chain, residues from-to of a chain, or the side of a chain
+    after (or before) a hinge residue. Residues are the author numbers. """
+
+    def __init__(self, chain=None, first=None, last=None, hinge=None, side=None):
+        self.chain = None if chain in (None, "") else _chain_name(chain)
+        self.first = None if first is None else int(first)
+        self.last = None if last is None else int(last)
+        self.hinge = None if hinge is None else int(hinge)
+        self.side = side
+        if self.hinge is not None and side not in ("after", "before"):
+            raise ValueError("The side of a hinge must be 'after' or 'before': %s" % side)
+        if (self.first is None) != (self.last is None):
+            raise ValueError("A range of residues needs its first and last residues")
+        if (self.first is not None or self.hinge is not None) and self.chain is None:
+            raise ValueError("A range of residues or a hinge needs its chain")
+
+    def contains(self, chain, residue, atomName):
+        if self.chain is not None and _chain_name(chain) != self.chain:
+            return False
+        if self.first is not None:
+            return residue is not None and self.first <= residue <= self.last
+        if self.hinge is not None:
+            if residue is None:
+                return False
+            if self.side == "after":
+                return residue > self.hinge or (residue == self.hinge and atomName in HINGE_AFTER_ATOMS)
+            return residue < self.hinge or (residue == self.hinge and atomName in HINGE_BEFORE_ATOMS)
+        return True
+
+
+def parse_move_steps(text):
+    """ The moves made one after the other: a JSON list of {"chain", "first", "last", "hinge", "side" (all
+    optional: see MovePart), "move": [9 rotation values row by row, 3 translation values in Å]}.
+    Returns [(MovePart, rotation, translation)]; empty for an empty text. """
+    if not str(text or "").strip():
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise ValueError("The move steps are not valid JSON: %s" % text)
+    if not isinstance(data, list):
+        raise ValueError("The move steps must be a list: %s" % text)
+    steps = []
+    for step in data:
+        if not isinstance(step, dict):
+            raise ValueError("A move step must be an object: %s" % step)
+        values = step.get("move")
+        if not isinstance(values, (list, tuple)) or len(values) != 12:
+            raise ValueError("A move step needs a move of 12 numbers: %s" % step)
+        try:
+            part = MovePart(step.get("chain"), step.get("first"), step.get("last"), step.get("hinge"),
+                            step.get("side"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("A move step has a wrong part: %s (%s)" % (step, error))
+        rotation = parse_rotation(" ".join(str(value) for value in values[:9]))
+        steps.append((part, rotation, parse_translation(" ".join(str(value) for value in values[9:]))))
+    return steps
+
+
 def _chain_name(value):
     value = str(value or "").strip()
     return "_" if value in ("", "?", ".") else value
 
 
-class _Mover:
-    """ The move of each atom: the one of its chain, or the move of the whole model. """
+def _residue_number(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
 
-    def __init__(self, rotation, translation, chainMoves=None):
+
+class _Mover:
+    """ The move of each atom: the one of its chain (or the move of the whole model), then the steps that
+    move it, in order. """
+
+    def __init__(self, rotation, translation, chainMoves=None, steps=None):
         self.default = (np.asarray(rotation, dtype=np.float64), np.asarray(translation, dtype=np.float64))
         self.chains = chainMoves or {}
+        self.steps = steps or []
+        self._cache = {}
 
-    def of(self, chain):
-        return self.chains.get(_chain_name(chain), self.default)
+    def of(self, chain, residue=None, atomName=""):
+        atomName = str(atomName or "").strip()
+        nameKey = atomName if atomName in HINGE_AFTER_ATOMS or atomName in HINGE_BEFORE_ATOMS else ""
+        key = (_chain_name(chain), residue, nameKey)
+        found = self._cache.get(key)
+        if found is None:
+            rotation, translation = self.chains.get(key[0], self.default)
+            for part, stepRotation, stepTranslation in self.steps:
+                if part.contains(chain, residue, atomName):
+                    rotation = stepRotation @ rotation
+                    translation = stepRotation @ translation + stepTranslation
+            found = self._cache[key] = (rotation, translation)
+        return found
 
 
 def _rotate_aniso(values, rotation):
@@ -105,15 +192,15 @@ def _pdb_coordinate(value):
     return text
 
 
-def transform_pdb_lines(lines, rotation, translation, chainMoves=None):
+def transform_pdb_lines(lines, rotation, translation, chainMoves=None, steps=None):
     """ The lines of a PDB file with the atoms (ATOM, HETATM) and their ANISOU records moved. """
-    mover = _Mover(rotation, translation, chainMoves)
+    mover = _Mover(rotation, translation, chainMoves, steps)
     result = []
     for line in lines:
         record = line[:6]
         ending = "\n" if line.endswith("\n") else ""
         body = line[:-1] if ending else line
-        chainRotation, chainTranslation = mover.of(body[21:22])
+        chainRotation, chainTranslation = mover.of(body[21:22], _residue_number(body[22:26]), body[12:16])
         if record in ("ATOM  ", "HETATM") and len(body) >= 54:
             xyz = np.array([float(body[30:38]), float(body[38:46]), float(body[46:54])])
             moved = chainRotation @ xyz + chainTranslation
@@ -140,24 +227,30 @@ def _cif_column(data, key):
     return value if isinstance(value, list) else [value]
 
 
-def transform_cif_dict(data, rotation, translation, chainMoves=None):
+def transform_cif_dict(data, rotation, translation, chainMoves=None, steps=None):
     """ Moves the atoms of an mmCIF dictionary (as MMCIF2Dict reads it) in place. """
     if not all(key in data for key in CIF_COORDS):
         raise ValueError("The mmCIF file has no atom coordinates")
-    mover = _Mover(rotation, translation, chainMoves)
+    mover = _Mover(rotation, translation, chainMoves, steps)
     columns = [_cif_column(data, key) for key in CIF_COORDS]
     xyz = np.array([[float(value) for value in column] for column in columns], dtype=np.float64)
     count = xyz.shape[1]
     chains = (_cif_column(data, "_atom_site.auth_asym_id") or _cif_column(data, "_atom_site.label_asym_id")
               or [""] * count)
+    # Residues by their author numbers and atoms by their names, as Biopython reads them
+    residues = (_cif_column(data, "_atom_site.auth_seq_id") or _cif_column(data, "_atom_site.label_seq_id")
+                or [None] * count)
+    names = (_cif_column(data, "_atom_site.label_atom_id") or _cif_column(data, "_atom_site.auth_atom_id")
+             or [""] * count)
+    atoms = [(chains[index], _residue_number(residues[index]), names[index]) for index in range(count)]
     moved = np.empty_like(xyz)
     for index in range(count):
-        chainRotation, chainTranslation = mover.of(chains[index])
+        chainRotation, chainTranslation = mover.of(*atoms[index])
         moved[:, index] = chainRotation @ xyz[:, index] + chainTranslation
     for key, row in zip(CIF_COORDS, moved):
         data[key] = ["%.3f" % value for value in row]
-    # The chain of each anisotropic record, through the id of its atom
-    atomChains = dict(zip(_cif_column(data, "_atom_site.id") or [], chains))
+    # The atom of each anisotropic record, through its id
+    atomsById = dict(zip(_cif_column(data, "_atom_site.id") or [], atoms))
 
     for letter in ("U", "B"):
         keys = ["_atom_site_anisotrop.%s[%d][%d]" % (letter, i + 1, j + 1) for i, j in ANISO_PAIRS]
@@ -170,7 +263,7 @@ def transform_cif_dict(data, rotation, translation, chainMoves=None):
             values = [_cif_float(column[index]) for column in columns]
             if any(value is None for value in values):
                 continue
-            chainRotation = mover.of(atomChains.get(anisoIds[index], ""))[0]
+            chainRotation = mover.of(*atomsById.get(anisoIds[index], ("", None, "")))[0]
             for column, value in zip(newColumns, _rotate_aniso(values, chainRotation)):
                 column[index] = "%.4f" % value
         for key, column in zip(keys, newColumns):
@@ -182,21 +275,22 @@ def is_pdb_file(fileName):
     return fileName.lower().endswith(PDB_EXTENSIONS)
 
 
-def transform_atom_struct_file(inFileName, outFileName, rotation, translation, chainMoves=None):
+def transform_atom_struct_file(inFileName, outFileName, rotation, translation, chainMoves=None, steps=None):
     """ Writes outFileName: the model of inFileName moved by x' = R x + t (Å); the chains in chainMoves
-    ({chain: (R, t)}) by their own move. Both files have the same format. """
+    ({chain: (R, t)}) by their own move; then the steps (from parse_move_steps), in order, move the atoms of
+    their parts. Both files have the same format. """
     rotation = np.asarray(rotation, dtype=np.float64)
     translation = np.asarray(translation, dtype=np.float64)
     if is_pdb_file(inFileName):
         with open(inFileName) as handle:
             lines = handle.readlines()
-        moved = transform_pdb_lines(lines, rotation, translation, chainMoves)
+        moved = transform_pdb_lines(lines, rotation, translation, chainMoves, steps)
         with open(outFileName, "w") as handle:
             handle.writelines(moved)
         return
     from Bio.PDB.MMCIF2Dict import MMCIF2Dict
     from Bio.PDB.mmcifio import MMCIFIO
-    data = transform_cif_dict(MMCIF2Dict(inFileName), rotation, translation, chainMoves)
+    data = transform_cif_dict(MMCIF2Dict(inFileName), rotation, translation, chainMoves, steps)
     io = MMCIFIO()
     io.set_dict(data)
     io.save(outFileName)

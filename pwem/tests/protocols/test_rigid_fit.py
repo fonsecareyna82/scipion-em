@@ -5,8 +5,8 @@ import unittest
 
 import numpy as np
 
-from pwem.convert.rigid_fit import (parse_chain_moves, parse_rotation, parse_translation,
-                                    transform_atom_struct_file, transform_pdb_lines)
+from pwem.convert.rigid_fit import (MovePart, parse_chain_moves, parse_move_steps, parse_rotation,
+                                    parse_translation, transform_atom_struct_file, transform_pdb_lines)
 
 PDB = """HEADER    TEST
 ATOM      1  N   ALA A   1      10.000  20.000  30.000  1.00 40.00           N
@@ -118,6 +118,43 @@ class TestRigidFit(unittest.TestCase):
             from Bio.PDB.MMCIF2Dict import MMCIF2Dict
             data = MMCIF2Dict(target)
             self.assertEqual(data["_atom_site.Cartn_z"], ["30.000", "31.000"])
+
+
+    def test_move_parts(self):
+        rangeB = MovePart("B", 3, 5)
+        self.assertTrue(rangeB.contains("B", 4, "CA"))
+        self.assertFalse(rangeB.contains("B", 6, "CA"))
+        self.assertFalse(rangeB.contains("A", 4, "CA"))
+        after = MovePart("A", hinge=10, side="after")
+        self.assertTrue(after.contains("A", 11, "N"))
+        self.assertTrue(after.contains("A", 10, "C"))
+        self.assertFalse(after.contains("A", 10, "CA"))
+        self.assertFalse(after.contains("A", 9, "C"))
+        before = MovePart("A", hinge=10, side="before")
+        self.assertTrue(before.contains("A", 10, "N"))
+        self.assertFalse(before.contains("A", 10, "CA"))
+        self.assertTrue(MovePart().contains("Z", None, ""))
+        for bad in (dict(first=1, last=2), dict(chain="A", first=1), dict(chain="A", hinge=3, side="up")):
+            with self.assertRaises(ValueError):
+                MovePart(**bad)
+
+    def test_steps_move_ranges_and_hinges_in_order(self):
+        def atom(serial, name, residue, x):
+            return "ATOM  %5d  %-3s ALA A%4d    %8.3f%8.3f%8.3f  1.00 40.00           C\n" % (
+                serial, name, residue, x, 0.0, 0.0)
+        lines = [atom(1, "CA", 1, 0.0), atom(2, "CA", 2, 1.0), atom(3, "C", 2, 2.0), atom(4, "CA", 3, 3.0)]
+        steps = parse_move_steps(
+            '[{"chain": "A", "first": 3, "last": 3, "move": [1,0,0,0,1,0,0,0,1, 0,1,0]},'
+            ' {"chain": "A", "hinge": 2, "side": "after", "move": [1,0,0,0,1,0,0,0,1, 0,0,1]}]')
+        moved = transform_pdb_lines(lines, np.eye(3), np.zeros(3), None, steps)
+        xyz = [[float(line[30:38]), float(line[38:46]), float(line[46:54])] for line in moved]
+        # Residue 1 and the alpha carbon of the hinge stay; its C and residue 3 go with the hinge; residue 3
+        # also took the first step
+        self.assertEqual(xyz, [[0, 0, 0], [1, 0, 0], [2, 0, 1], [3, 1, 1]])
+        self.assertEqual(parse_move_steps(""), [])
+        for bad in ('{"a": 1}', '[{"move": [1, 2]}]', '[{"chain": "A", "first": 1, "move": [1,0,0,0,1,0,0,0,1,0,0,0]}]'):
+            with self.assertRaises(ValueError):
+                parse_move_steps(bad)
 
 
 if __name__ == "__main__":
