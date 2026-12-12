@@ -47,9 +47,12 @@ SCRIPT_FILE = 'operation.py'
 RUNNER_FILE = 'run_operation.py'
 INPUTS_FILE = 'inputs.json'
 SET_FILE = 'input_%d.csv'
+TILTS_FILE = 'input_%d_tilts.csv'
 OUTPUT_FOLDER = 'output'
 OUTPUT_VOLUME = 'volume.mrc'
 OUTPUT_MASK = 'mask.mrc'
+TOMOGRAMS_FOLDER = 'tomograms'
+TOMO_MASKS_FOLDER = 'tomomasks'
 OUTPUT_TEXT = 'result.txt'
 SUMMARY_CHARS = 3000
 PLOT_EXTENSIONS = ('.png', '.jpg', '.jpeg')
@@ -70,6 +73,9 @@ class _Entry(dict):
         if name == 'rows' and 'count' in self:
             # A set's items, as rows(N) gives them: inputs[N].rows()
             return lambda: _Rows(self['file'], self['count'])
+        if name == 'tilts' and 'tiltsFile' in self:
+            # The tilt images of a set of tilt series, as tilts(N) gives them
+            return lambda: _Rows(self['tiltsFile'], self['tiltsCount'])
         try:
             return self[name]
         except KeyError:
@@ -112,7 +118,15 @@ def rows(number=0):
     return _Rows(inputs[number]['file'], inputs[number]['count'])
 
 
-runpy.run_path('operation.py', init_globals={'inputs': inputs, 'rows': rows}, run_name='__main__')
+def tilts(number=0):
+    \"\"\"The tilt images of inputs[number] (tilt series or their CTFs), one dict each: tsId, seriesId, id, enabled
+    and their values by name.\"\"\"
+    if 'tiltsFile' not in inputs[number]:
+        raise ValueError('Input %d (%s) has no tilt images' % (number, inputs[number]['type']))
+    return _Rows(inputs[number]['tiltsFile'], inputs[number]['tiltsCount'])
+
+
+runpy.run_path('operation.py', init_globals={'inputs': inputs, 'rows': rows, 'tilts': tilts}, run_name='__main__')
 """
 
 CONTRACT = """The script runs in a folder of its own, with the variable inputs (also in inputs.json there): a list,
@@ -123,7 +137,11 @@ SetOfCTFs), and:
                 and the item's values by their names (e.g. _defocusU, _ctfModel._defocusU, _index, _filename;
                 files are whole paths); "columns" lists them. 3D coordinates keep _x, _y, _z (from the
                 tomogram's centre) and add x_px, y_px, z_px: pixels from the tomogram's corner, as viewers and
-                mrcfile count them
+                mrcfile count them. Subtomograms have their own values (_filename, their alignment…) and, when
+                they have one, their coordinate's (as _coordinate._x and as _x, _y, _z, x_px…)
+  tilt series   rows(N) gives one row per series (tsId, size…); tilts(N) one per tilt image, with tsId, seriesId
+                (the id of its series), id, enabled and its values (e.g. _tiltAngle, _acqOrder,
+                _acquisition._dosePerFrame); for CTFs of tilt series, one per tilt's CTF. "tiltsColumns" lists them
   otherwise     its values by their names, "file" and "index" (if it has a file) and "samplingRate" (if any)
 It writes its results in output/:
   volume.mrc    becomes the protocol's output volume (with the pixel size given, else the sampling rate of the
@@ -134,6 +152,10 @@ Write maps with mrcfile: with mrcfile.new('output/x.mrc', overwrite=True) as han
 handle.set_data(array.astype(numpy.float32)). The protocol gives its outputs their pixel size: the script need
 not set it (if it does: handle.voxel_size = size).
   other *.mrc   become its output set of volumes, in the order of their names (several maps)
+  tomograms/<tsId>.mrc   tomograms made from the input tomogram with that tsId (filtered, denoised…): they become
+                outputTomograms, a set of tomograms keeping each one's tsId, acquisition and, at the same size and
+                pixel size, its origin
+  tomomasks/<tsId>.mrc   segmentations of the input tomogram with that tsId (0 to 1): they become outputTomoMasks
   result.txt    is shown in the protocol's summary
   *.png, *.jpg  plots, shown in the summary in the order of their names
   keep_N.txt    the ids (one per line) of the items of input N (counted from 1, a set) to keep: they become the
@@ -142,6 +164,30 @@ Besides Python's own modules it can use the libraries installed with Scipion (nu
 matplotlib drawing to files only, and where installed scikit-image, scikit-learn, tifffile, emtable for STAR
 files of other programs; never for the inputs, which are CSV files read with rows(N)). Where the server can, the script has no network and can write only in
 its own folder."""
+
+
+class _Tilts:
+    """The CSV of the tilt images of a set of tilt series, written only when there is one: tsId, seriesId (the id
+    of its series), id, enabled and the tilt's values."""
+
+    def __init__(self, path):
+        self.path, self.count, self.columns = path, 0, None
+        self._handle = self._writer = None
+
+    def write(self, series, tilt, values):
+        if self._writer is None:
+            self._handle = open(self.path, 'w', newline='')
+            self._writer = csv.writer(self._handle)
+            self.columns = ['tsId', 'seriesId', 'id', 'enabled'] + [key for key in values if key != '_tsId']
+            self._writer.writerow(self.columns)
+        row = {'tsId': series.getTsId(), 'seriesId': series.getObjId(), 'id': tilt.getObjId(),
+               'enabled': int(tilt.isEnabled())}
+        self._writer.writerow([row[key] if key in row else values.get(key) for key in self.columns])
+        self.count += 1
+
+    def close(self):
+        if self._handle is not None:
+            self._handle.close()
 
 
 class ProtCustomOperation(EMProtocol):
@@ -223,10 +269,72 @@ class ProtCustomOperation(EMProtocol):
             for name in others:
                 volumes.append(self._volume(os.path.join(folder, name), rate))
             self._register(outputVolumes=volumes)
+        self._tomograms(folder, TOMOGRAMS_FOLDER)
+        self._tomograms(folder, TOMO_MASKS_FOLDER)
         for number, pointer in enumerate(self._pointers(), 1):
             keepPath = os.path.join(folder, KEEP_FILE % number)
             if os.path.exists(keepPath):
                 self._keep(number, pointer, keepPath)
+
+    def _tomograms(self, folder, kind):
+        """The maps in output/tomograms (or tomomasks), one per input tomogram by its tsId, as a set of tomograms
+        (or of segmentations) that keep each source's tsId, acquisition and, at the same size and pixel size,
+        its origin."""
+        path = os.path.join(folder, kind)
+        names = sorted(name for name in os.listdir(path) if name.endswith('.mrc')) if os.path.isdir(path) else []
+        if not names:
+            return
+        from pyworkflow.plugin import Domain
+        tomoObjects = Domain.importFromPlugin('tomo.objects', doRaise=True,
+                                              errorMsg='Writing in output/%s needs the tomography plugin' % kind)
+        sources, sourceSet = self._sourceTomograms(tomoObjects)
+        if not sources:
+            raise ValueError('output/%s has maps, but no input is a tomogram (or a set of them) to take them from'
+                             % kind)
+        unknown = [name for name in names if name[:-len('.mrc')] not in sources]
+        if unknown:
+            raise ValueError('output/%s/%s: the name must be the tsId of an input tomogram (%s)' % (
+                kind, ', '.join(unknown), ', '.join(sorted(sources))))
+        isMask = kind == TOMO_MASKS_FOLDER
+        given = self.samplingRate.get() if self.hasAttribute('samplingRate') else None
+        given = given if given and given > 0 else None
+        output = (tomoObjects.SetOfTomoMasks if isMask else tomoObjects.SetOfTomograms).create(
+            self._getPath(), prefix=kind)
+        if sourceSet is not None:
+            output.copyInfo(sourceSet)
+        for name in names:
+            source = sources[name[:-len('.mrc')]]
+            item = tomoObjects.TomoMask() if isMask else tomoObjects.Tomogram()
+            item.copyInfo(source)
+            item.setFileName(os.path.join(path, name))
+            rate = given or source.getSamplingRate()
+            item.setSamplingRate(rate)
+            # Another size or pixel size: the source's origin does not apply, the map's own centre does
+            if rate != source.getSamplingRate() or item.getDim() != source.getDim():
+                item.setOrigin()
+            if isMask:
+                item.setVolName(source.getFileName())
+            output.append(item)
+        output.setSamplingRate(given or output.getFirstItem().getSamplingRate())
+        if isMask:
+            self._register(outputTomoMasks=output)
+        else:
+            self._register(outputTomograms=output)
+
+    def _sourceTomograms(self, tomoObjects):
+        """{tsId: tomogram} of the inputs that are tomograms (not segmentations), and the first input set of
+        them (for the output set's information)."""
+        sources, sourceSet = {}, None
+        for pointer in self._pointers():
+            item = pointer.get()
+            if isinstance(item, tomoObjects.SetOfTomograms) and not isinstance(item, tomoObjects.SetOfTomoMasks):
+                sourceSet = sourceSet or item
+                for tomogram in item.iterItems():
+                    sources.setdefault(tomogram.getTsId(), tomogram.clone())
+            elif isinstance(item, tomoObjects.Tomogram) and not isinstance(item, tomoObjects.TomoMask):
+                sources.setdefault(item.getTsId(), item)
+        sources.pop(None, None)
+        return sources, sourceSet
 
     def _keep(self, number, pointer, keepPath):
         """The subset of input number with the items whose ids the script listed."""
@@ -349,20 +457,24 @@ class ProtCustomOperation(EMProtocol):
         if isinstance(item, emobj.EMSet):
             path = os.path.join(folder, SET_FILE % number)
             columns = None
-            # 3D coordinates get their tomogram back this way
-            rows = item.iterCoordinates() if hasattr(item, 'iterCoordinates') else item.iterItems()
+            tilts = _Tilts(os.path.join(folder, TILTS_FILE % number))
             with open(path, 'w', newline='') as handle:
                 writer = csv.writer(handle)
-                for row in rows:
-                    values = self._values(row)
-                    values.update(self._cornerPosition(row))
+                for row, values in self._rowsOf(item):
                     if hasattr(row, 'getSize') and callable(row.getSize):
                         values['size'] = row.getSize()
                     if columns is None:
                         columns = ['id'] + list(values)
                         writer.writerow(columns)
                     writer.writerow([row.getObjId()] + [values.get(key) for key in columns[1:]])
+                    # The tilt images of a tilt series (or the CTFs of its tilts), in a file of their own
+                    if isinstance(row, emobj.EMSet) and hasattr(row, 'getTsId'):
+                        for tilt in row.iterItems():
+                            tilts.write(row, tilt, self._values(tilt))
+            tilts.close()
             entry.update({'file': path, 'count': item.getSize(), 'columns': columns or ['id']})
+            if tilts.count:
+                entry.update({'tiltsFile': tilts.path, 'tiltsCount': tilts.count, 'tiltsColumns': tilts.columns})
             return entry
         entry.update(self._values(item))
         if hasattr(item, 'getLocation'):
@@ -372,6 +484,30 @@ class ProtCustomOperation(EMProtocol):
         elif hasattr(item, 'getFileName') and item.getFileName():
             entry['file'] = os.path.abspath(item.getFileName())
         return entry
+
+    def _rowsOf(self, item):
+        """(row, its values) for each item of the set. Subtomograms give their own values and, when they have
+        one, their coordinate's too (flat, as coordinates give them, and from the tomogram's corner); 3D
+        coordinates get their tomogram back to tell their corner position."""
+        if hasattr(item, 'iterSubtomos'):
+            for subtomo in item.iterSubtomos():
+                values = self._values(subtomo)
+                coordinate = subtomo.getCoordinate3D() if subtomo.hasCoordinate3D() else None
+                if coordinate is not None:
+                    for key, value in self._values(coordinate).items():
+                        values.setdefault(key, value)
+                    values.update(self._cornerPosition(coordinate))
+                yield subtomo, values
+        elif hasattr(item, 'iterCoordinates'):
+            for coordinate in item.iterCoordinates():
+                if coordinate is None:
+                    continue
+                values = self._values(coordinate)
+                values.update(self._cornerPosition(coordinate))
+                yield coordinate, values
+        else:
+            for row in item.iterItems():
+                yield row, self._values(row)
 
     def _inputsDescription(self, folder):
         return [self._describe(number, pointer, folder) for number, pointer in enumerate(self._pointers(), 1)]

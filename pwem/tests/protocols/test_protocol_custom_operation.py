@@ -31,6 +31,7 @@ from pyworkflow.tests import BaseTest, setupTestProject
 
 import pwem.objects as emobj
 import pwem.protocols as emprot
+import pwem.protocols.protocol_custom_operation as customOperation
 
 # inputs is given to the script, read from inputs.json
 SCRIPT = """import mrcfile
@@ -295,3 +296,178 @@ class TestCustomOperation(BaseTest):
         with self.assertRaises(Exception):
             self.launchProtocol(protocol)
         self.assertFalse(os.path.exists(outside))
+
+
+def _tomo():
+    """The tomography plugin's objects and protocols, or None when it is not installed."""
+    try:
+        import tomo.objects as tomoObjects
+        import tomo.protocols as tomoProtocols
+    except ImportError:
+        return None
+    return tomoObjects, tomoProtocols
+
+
+# Each input tomogram, denoised (another size: its own centre) and segmented (same size: the source's origin)
+TOMOGRAM_SCRIPT = """import os
+import mrcfile
+import numpy as np
+
+os.makedirs('output/tomograms', exist_ok=True)
+os.makedirs('output/tomomasks', exist_ok=True)
+for row in rows(0):
+    with mrcfile.open(row['_filename']) as handle:
+        data = handle.data.copy()
+    with mrcfile.new('output/tomograms/%s.mrc' % row['_tsId'], overwrite=True) as handle:
+        handle.set_data(data[::2, ::2, ::2].astype(np.float32))
+    with mrcfile.new('output/tomomasks/%s.mrc' % row['_tsId'], overwrite=True) as handle:
+        handle.set_data((data > 1).astype(np.float32))
+"""
+
+
+class TestCustomOperationTomography(BaseTest):
+    @classmethod
+    def setUpClass(cls):
+        cls.tomo = _tomo()
+        if cls.tomo is None:
+            return
+        setupTestProject(cls)
+        import mrcfile
+
+        cls.folder = os.path.abspath('tomograms')
+        os.makedirs(cls.folder, exist_ok=True)
+        for name in ('TS_01.mrc', 'TS_02.mrc'):
+            with mrcfile.new(os.path.join(cls.folder, name), overwrite=True) as handle:
+                handle.set_data(np.full((8, 16, 16), 2.0, dtype=np.float32))
+
+    def setUp(self):
+        if self.tomo is None:
+            self.skipTest('The tomography plugin is not installed')
+
+    def _importTomograms(self):
+        tomoObjects, tomoProtocols = self.tomo
+        protocol = self.newProtocol(tomoProtocols.ProtImportTomograms, filesPath=self.folder, filesPattern='*.mrc',
+                                    samplingRate=2.0)
+        self.launchProtocol(protocol)
+        return next(output for _, output in protocol.iterOutputAttributes()
+                    if isinstance(output, tomoObjects.SetOfTomograms))
+
+    def testMapsOfEachTomogramBecomeTomogramsAndSegmentations(self):
+        tomoObjects, _ = self.tomo
+        tomograms = self._importTomograms()
+        sources = {tomogram.getTsId(): tomogram.clone() for tomogram in tomograms}
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Denoise and segment',
+                                    script=TOMOGRAM_SCRIPT)
+        protocol.inputs.append(TestCustomOperation._pointerTo(tomograms))
+        self.launchProtocol(protocol)
+        self.assertIsInstance(protocol.outputTomograms, tomoObjects.SetOfTomograms)
+        self.assertIsInstance(protocol.outputTomoMasks, tomoObjects.SetOfTomoMasks)
+        made = {tomogram.getTsId(): tomogram.clone() for tomogram in protocol.outputTomograms}
+        masks = {mask.getTsId(): mask.clone() for mask in protocol.outputTomoMasks}
+        self.assertEqual(set(made), set(sources))
+        self.assertEqual(set(masks), set(sources))
+        for tsId, source in sources.items():
+            self.assertEqual(made[tsId].getDim(), (8, 8, 4))
+            self.assertEqual(made[tsId].getSamplingRate(), 2.0)
+            # Another size: its own centre, not the source's origin
+            self.assertEqual(made[tsId].getOrigin().getShifts(), made[tsId]._getDefaultOrigin().getShifts())
+            # Same size and pixel size: the source's origin
+            self.assertEqual(masks[tsId].getOrigin(force=True).getShifts(), source.getOrigin(force=True).getShifts())
+            self.assertEqual(masks[tsId].getVolName(), source.getFileName())
+            self.assertEqual(masks[tsId].getAcquisition().getVoltage(), source.getAcquisition().getVoltage())
+
+    def testATomogramNamedAfterNoInputFails(self):
+        tomograms = self._importTomograms()
+        script = ("import os, mrcfile, numpy as np\n"
+                  "os.makedirs('output/tomograms')\n"
+                  "with mrcfile.new('output/tomograms/TS_99.mrc') as handle:\n"
+                  "    handle.set_data(np.zeros((4, 4, 4), dtype=np.float32))\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Wrong name', script=script)
+        protocol.inputs.append(TestCustomOperation._pointerTo(tomograms))
+        with self.assertRaises(Exception):
+            self.launchProtocol(protocol)
+        self.assertIn('TS_99.mrc: the name must be the tsId of an input tomogram (TS_01, TS_02)',
+                      protocol.getErrorMessage())
+
+    def _tiltSeries(self):
+        tomoObjects, _ = self.tomo
+        path = os.path.abspath(self.getOutputPath('tilts'))
+        os.makedirs(path, exist_ok=True)
+        series = tomoObjects.SetOfTiltSeries.create(path)
+        series.setSamplingRate(2.0)
+        for tsId, angles in (('TS_01', (-3.0, 0.0, 3.0)), ('TS_02', (-6.0, 6.0))):
+            ts = tomoObjects.TiltSeries(tsId=tsId)
+            series.append(ts)
+            for order, angle in enumerate(angles):
+                tilt = tomoObjects.TiltImage(tsId=tsId, location=(order + 1, os.path.join(self.folder, 'TS_01.mrc')))
+                tilt.setTiltAngle(angle)
+                tilt.setAcquisitionOrder(order)
+                tilt.setEnabled(angle != 6.0)
+                ts.append(tilt)
+            series.update(ts)
+        series.write()
+        return series
+
+    def testTiltSeriesGiveARowPerSeriesAndOnePerTilt(self):
+        import csv
+
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Read tilts', script='pass\n')
+        folder = os.path.abspath(self.getOutputPath('describe'))
+        os.makedirs(folder, exist_ok=True)
+        entry = protocol._describe(1, TestCustomOperation._pointerTo(self._tiltSeries()), folder)
+        self.assertEqual(entry['count'], 2)
+        with open(entry['file']) as handle:
+            self.assertEqual([(row['_tsId'], row['size']) for row in csv.DictReader(handle)],
+                             [('TS_01', '3'), ('TS_02', '2')])
+        self.assertEqual(entry['tiltsCount'], 5)
+        self.assertEqual(entry['tiltsColumns'][:4], ['tsId', 'seriesId', 'id', 'enabled'])
+        self.assertIn('_tiltAngle', entry['tiltsColumns'])
+        with open(entry['tiltsFile']) as handle:
+            tilts = [(row['tsId'], float(row['_tiltAngle']), row['enabled']) for row in csv.DictReader(handle)]
+        self.assertEqual(tilts, [('TS_01', -3.0, '1'), ('TS_01', 0.0, '1'), ('TS_01', 3.0, '1'),
+                                 ('TS_02', -6.0, '1'), ('TS_02', 6.0, '0')])
+
+    def testTheScriptReadsTheTiltsWithTilts(self):
+        import json
+        import subprocess
+        import sys
+
+        script = ("angles = [tilt['_tiltAngle'] for tilt in tilts(0) if tilt['enabled'] and tilt.tsId == 'TS_02']\n"
+                  "open('output/result.txt', 'w').write('%d tilts, %s' % (len(inputs[0].tilts()), angles))\n")
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Count tilts', script=script)
+        folder = os.path.abspath(self.getOutputPath('runTilts'))
+        os.makedirs(os.path.join(folder, 'output'), exist_ok=True)
+        # What runOperationStep writes, run as it runs it
+        entry = protocol._describe(1, TestCustomOperation._pointerTo(self._tiltSeries()), folder)
+        with open(os.path.join(folder, 'inputs.json'), 'w') as handle:
+            json.dump([entry], handle, default=str)
+        with open(os.path.join(folder, 'operation.py'), 'w') as handle:
+            handle.write(script)
+        with open(os.path.join(folder, 'run_operation.py'), 'w') as handle:
+            handle.write(customOperation.RUNNER)
+        subprocess.run([sys.executable, '-I', 'run_operation.py'], cwd=folder, check=True)
+        with open(os.path.join(folder, 'output', 'result.txt')) as handle:
+            self.assertEqual(handle.read(), '5 tilts, [-6.0]')
+
+    def testSubtomogramsWithoutCoordinatesGiveTheirOwnValues(self):
+        import csv
+
+        tomoObjects, _ = self.tomo
+        path = os.path.abspath(self.getOutputPath('subtomos'))
+        os.makedirs(path, exist_ok=True)
+        subtomos = tomoObjects.SetOfSubTomograms.create(path)
+        subtomos.setSamplingRate(2.0)
+        for name in ('TS_01.mrc', 'TS_02.mrc'):
+            subtomo = tomoObjects.SubTomogram()
+            subtomo.setFileName(os.path.join(self.folder, name))
+            subtomo.setSamplingRate(2.0)
+            subtomos.append(subtomo)
+        subtomos.write()
+        protocol = self.newProtocol(emprot.ProtCustomOperation, operation='Read subtomograms', script='pass\n')
+        folder = os.path.abspath(self.getOutputPath('describeSubtomos'))
+        os.makedirs(folder, exist_ok=True)
+        entry = protocol._describe(1, TestCustomOperation._pointerTo(subtomos), folder)
+        with open(entry['file']) as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual([os.path.basename(row['_filename']) for row in rows], ['TS_01.mrc', 'TS_02.mrc'])
+        self.assertNotIn('tiltsFile', entry)
